@@ -1,3 +1,4 @@
+
 import logging
 import os
 import time
@@ -8,122 +9,516 @@ import win32con
 import win32gui
 import win32process
 
+
+# ===================== WINDOWS API =====================
+
 _user32 = ctypes.windll.user32
+
 _user32.IsHungAppWindow.argtypes = [ctypes.c_void_p]
 _user32.IsHungAppWindow.restype = ctypes.c_int
 
-def is_hung(hwnd) -> bool:
-    return bool(_user32.IsHungAppWindow(hwnd))
+
+def is_hung(hwnd):
+    """Проверяет, зависло ли окно Windows."""
+    try:
+        return bool(_user32.IsHungAppWindow(hwnd))
+    except Exception:
+        return True
+
+
+# ===================== START APP =====================
 
 class StartApp:
-    def __init__(self, app_path, process_name=None, window_title=None):
-        self.app_path = app_path
-        self.process_name = process_name or os.path.basename(app_path)
-        self.window_title = window_title      # необязательно: часть заголовка окна
-        self.hwnd = None
 
-    # ---------- запуск ----------
+    def __init__(
+        self,
+        app_path,
+        process_name=None,
+        window_title=None,
+        min_width=300,
+        min_height=300
+    ):
+
+        self.app_path = app_path
+
+        self.process_name = (
+            process_name or os.path.basename(app_path)
+        )
+
+        self.window_title = window_title
+
+        self.min_width = min_width
+        self.min_height = min_height
+
+        self.hwnd = None
+        self.pid = None
+
+    # ==================================================
+    # ЗАПУСК ПРИЛОЖЕНИЯ
+    # ==================================================
+
     def start_chat(self):
+
         if not os.path.isfile(self.app_path):
-            raise FileNotFoundError(f"Приложение не найдено: {self.app_path}")
-        logging.info("Запуск приложения: %s", self.app_path)
+            raise FileNotFoundError(
+                f"Приложение не найдено: {self.app_path}"
+            )
+
+        logging.info(
+            "Запуск приложения: %s",
+            self.app_path
+        )
+
         os.startfile(self.app_path)
 
-    # ---------- поиск окна ----------
+        logging.info(
+            "Команда запуска %s отправлена",
+            self.process_name
+        )
+
+    # ==================================================
+    # ПОИСК ПРОЦЕССОВ
+    # ==================================================
+
+    def _get_processes(self):
+
+        processes = []
+
+        for proc in psutil.process_iter(["pid", "name"]):
+
+            try:
+                name = proc.info["name"]
+
+                if (
+                    name
+                    and name.lower() == self.process_name.lower()
+                ):
+                    processes.append(proc)
+
+            except (
+                psutil.NoSuchProcess,
+                psutil.AccessDenied
+            ):
+                continue
+
+        return processes
+
     def _pids(self):
-        name = self.process_name.lower()
-        return {p.pid for p in psutil.process_iter(["name"])
-                if p.info["name"] and p.info["name"].lower() == name}
+
+        return {
+            proc.pid
+            for proc in self._get_processes()
+        }
+
+    # ==================================================
+    # ДИАГНОСТИКА ПРОЦЕССОВ
+    # ==================================================
+
+    def _log_processes(self):
+
+        processes = self._get_processes()
+
+        if not processes:
+
+            logging.warning(
+                "Процесс %s не найден",
+                self.process_name
+            )
+
+            return
+
+        for proc in processes:
+
+            try:
+
+                logging.info(
+                    "Процесс: %s | PID: %s | Статус: %s",
+                    proc.name(),
+                    proc.pid,
+                    proc.status()
+                )
+
+            except (
+                psutil.NoSuchProcess,
+                psutil.AccessDenied
+            ):
+                continue
+
+    # ==================================================
+    # ПОИСК ГЛАВНОГО ОКНА
+    # ==================================================
 
     def _find_window(self):
+
         pids = self._pids()
+
+        if not pids:
+            return None
+
         found = []
 
-        def cb(hwnd, _):
-            if not win32gui.IsWindowVisible(hwnd):
-                return
-            if win32gui.GetWindow(hwnd, win32con.GW_OWNER):    # пропустить дочерние всплывающие
-                return
-            title = win32gui.GetWindowText(hwnd)
-            if not title:
-                return
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-            if pid not in pids:
-                return
-            if self.window_title and self.window_title.lower() not in title.lower():
-                return
-            if not win32gui.IsIconic(hwnd):
-                l, t, r, b = win32gui.GetWindowRect(hwnd)
-                if r - l < 300 or b - t < 300:                 # заставка или трей-окно
+        def callback(hwnd, _):
+
+            try:
+
+                if not win32gui.IsWindow(hwnd):
                     return
-            found.append(hwnd)
 
-        win32gui.EnumWindows(cb, None)
-        return found[0] if found else None
-    
+                if not win32gui.IsWindowVisible(hwnd):
+                    return
+
+                # Исключаем окна с владельцем
+                if win32gui.GetWindow(
+                    hwnd,
+                    win32con.GW_OWNER
+                ):
+                    return
+
+                # Проверяем PID окна
+                _, pid = (
+                    win32process.GetWindowThreadProcessId(hwnd)
+                )
+
+                if pid not in pids:
+                    return
+
+                title = win32gui.GetWindowText(hwnd)
+
+                # Фильтр по заголовку, если задан
+                if self.window_title:
+
+                    if (
+                        self.window_title.lower()
+                        not in title.lower()
+                    ):
+                        return
+
+                # Проверяем размеры окна
+                left, top, right, bottom = (
+                    win32gui.GetWindowRect(hwnd)
+                )
+
+                width = right - left
+                height = bottom - top
+
+                if (
+                    width < self.min_width
+                    or height < self.min_height
+                ):
+                    return
+
+                area = width * height
+
+                found.append({
+                    "hwnd": hwnd,
+                    "pid": pid,
+                    "title": title,
+                    "area": area
+                })
+
+            except Exception as exc:
+
+                logging.debug(
+                    "Ошибка проверки HWND %s: %s",
+                    hwnd,
+                    exc
+                )
+
+        win32gui.EnumWindows(callback, None)
+
+        if not found:
+            return None
+
+        # Выбираем самое большое окно
+        found.sort(
+            key=lambda item: item["area"],
+            reverse=True
+        )
+
+        selected = found[0]
+
+        self.pid = selected["pid"]
+
+        return selected["hwnd"]
+
+    # ==================================================
+    # ИНФОРМАЦИЯ ОБ ОКНЕ
+    # ==================================================
+
     def _snapshot(self, hwnd):
-        return (win32gui.GetWindowText(hwnd), win32gui.GetWindowRect(hwnd))    
 
-    def wait_ready(self, timeout=60, stable_checks=4, interval=0.5, max_cpu=15):
-        """
-        Ждёт, пока главное окно появится, не зависнет и перестанет меняться.
-        Возвращает hwnd, при таймауте бросает TimeoutError.
-        """
+        title = win32gui.GetWindowText(hwnd)
+
+        rect = win32gui.GetWindowRect(hwnd)
+
+        return title, rect
+
+    # ==================================================
+    # ОЖИДАНИЕ ЗАПУСКА ПРОЦЕССА
+    # ==================================================
+
+    def wait_process(self, timeout=30):
+
         deadline = time.monotonic() + timeout
-        last, stable = None, 0
+
+        logging.info(
+            "Ожидание процесса %s",
+            self.process_name
+        )
 
         while time.monotonic() < deadline:
-            hwnd = self._find_window()
-            if hwnd and not is_hung(hwnd):
-                if win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                snap = self._snapshot(hwnd)
-                stable = stable + 1 if snap == last else 1
-                last = snap
 
-                if stable >= stable_checks and self._cpu_idle(max_cpu):
+            processes = self._get_processes()
+
+            if processes:
+
+                logging.info(
+                    "Процесс найден. PID: %s",
+                    [p.pid for p in processes]
+                )
+
+                return True
+
+            time.sleep(0.5)
+
+        self._log_processes()
+
+        raise TimeoutError(
+            f"Процесс {self.process_name} "
+            f"не запустился за {timeout} секунд"
+        )
+
+    # ==================================================
+    # ВОССТАНОВЛЕНИЕ ОКНА
+    # ==================================================
+
+    def restore_window(self, hwnd):
+
+        try:
+
+            if win32gui.IsIconic(hwnd):
+
+                logging.info(
+                    "Восстанавливаем свёрнутое окно"
+                )
+
+                win32gui.ShowWindow(
+                    hwnd,
+                    win32con.SW_RESTORE
+                )
+
+                time.sleep(0.5)
+
+            return True
+
+        except Exception:
+
+            logging.exception(
+                "Не удалось восстановить окно"
+            )
+
+            return False
+
+    # ==================================================
+    # ОЖИДАНИЕ ГОТОВНОСТИ ОКНА
+    # ==================================================
+
+    def wait_ready(
+        self,
+        timeout=90,
+        stable_checks=4,
+        interval=0.5
+    ):
+
+        deadline = time.monotonic() + timeout
+
+        last_snapshot = None
+        stable_count = 0
+
+        logging.info(
+            "Ожидание готовности окна %s",
+            self.process_name
+        )
+
+        while time.monotonic() < deadline:
+
+            hwnd = self._find_window()
+
+            if hwnd is None:
+
+                stable_count = 0
+                last_snapshot = None
+
+                time.sleep(interval)
+                continue
+
+            try:
+
+                if not win32gui.IsWindow(hwnd):
+                    continue
+
+                self.restore_window(hwnd)
+
+                if is_hung(hwnd):
+
+                    logging.warning(
+                        "Окно HWND %s не отвечает",
+                        hwnd
+                    )
+
+                    stable_count = 0
+                    last_snapshot = None
+
+                    time.sleep(interval)
+                    continue
+
+                snapshot = self._snapshot(hwnd)
+
+                if snapshot == last_snapshot:
+
+                    stable_count += 1
+
+                else:
+
+                    stable_count = 1
+                    last_snapshot = snapshot
+
+                logging.info(
+                    "Окно обнаружено: %r | Проверка %d/%d",
+                    snapshot[0],
+                    stable_count,
+                    stable_checks
+                )
+
+                if stable_count >= stable_checks:
+
                     self.hwnd = hwnd
-                    logging.info("Окно готово: %r", snap[0])
+
+                    logging.info(
+                        "Окно готово: %s | HWND: %s | PID: %s",
+                        snapshot[0],
+                        hwnd,
+                        self.pid
+                    )
+
                     return hwnd
-            else:
-                last, stable = None, 0
+
+            except Exception:
+
+                logging.exception(
+                    "Ошибка проверки окна"
+                )
+
+                stable_count = 0
+                last_snapshot = None
+
             time.sleep(interval)
 
-        raise TimeoutError(f"Окно {self.process_name} не стало готовым за {timeout} с")
+        # Диагностика при таймауте
+        logging.error(
+            "Не удалось обнаружить готовое окно %s",
+            self.process_name
+        )
 
-    def _cpu_idle(self, max_cpu):
-        pids = self._pids()
-        if not pids:
-            return False
-        total = 0.0
-        for pid in pids:
-            try:
-                total += psutil.Process(pid).cpu_percent(interval=0.2)
-            except psutil.NoSuchProcess:
-                pass
-        return total <= max_cpu
+        self._log_processes()
 
-    # ---------- фокус ----------
-    def focus(self, timeout=10):
-        import pyautogui
+        raise TimeoutError(
+            f"Окно {self.process_name} "
+            f"не стало готовым за {timeout} секунд"
+        )
+
+    # ==================================================
+    # ПЕРЕВОД ОКНА НА ПЕРЕДНИЙ ПЛАН
+    # ==================================================
+
+    def focus(self, timeout=15):
+
         if self.hwnd is None:
-            raise RuntimeError("Окно ещё не найдено, вызовите wait_ready()")
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if win32gui.IsIconic(self.hwnd):
-                win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
-            try:
-                win32gui.SetForegroundWindow(self.hwnd)
-            except Exception:
-                pyautogui.press("alt")       # обход блокировки смены окна в Windows
-                time.sleep(0.3)
-                continue
-            if win32gui.GetForegroundWindow() == self.hwnd:
-                return
-            time.sleep(0.3)
-        raise RuntimeError("Не удалось вывести окно на передний план")
 
-    def run(self, timeout=60):
+            raise RuntimeError(
+                "Окно не найдено. Сначала вызовите wait_ready()"
+            )
+
+        deadline = time.monotonic() + timeout
+
+        logging.info(
+            "Перевод окна %s на передний план",
+            self.process_name
+        )
+
+        while time.monotonic() < deadline:
+
+            if not win32gui.IsWindow(self.hwnd):
+
+                raise RuntimeError(
+                    "Окно приложения было закрыто"
+                )
+
+            self.restore_window(self.hwnd)
+
+            try:
+
+                win32gui.SetForegroundWindow(
+                    self.hwnd
+                )
+
+            except Exception:
+
+                logging.debug(
+                    "Windows заблокировала переключение окна"
+                )
+
+            if (
+                win32gui.GetForegroundWindow()
+                == self.hwnd
+            ):
+
+                logging.info(
+                    "Окно успешно переведено на передний план"
+                )
+
+                return True
+
+            time.sleep(0.5)
+
+        raise TimeoutError(
+            f"Не удалось активировать окно "
+            f"{self.process_name} за {timeout} секунд"
+        )
+
+    # ==================================================
+    # ПОЛНЫЙ ЗАПУСК
+    # ==================================================
+
+    def run(
+        self,
+        timeout=90,
+        process_timeout=30,
+        focus_timeout=15
+    ):
+
+        logging.info(
+            "========== ЗАПУСК %s ==========",
+            self.process_name
+        )
+
         self.start_chat()
-        self.wait_ready(timeout=timeout)
-        self.focus()
+
+        self.wait_process(
+            timeout=process_timeout
+        )
+
+        self.wait_ready(
+            timeout=timeout
+        )
+
+        self.focus(
+            timeout=focus_timeout
+        )
+
+        logging.info(
+            "========== %s УСПЕШНО ЗАПУЩЕН ==========",
+            self.process_name
+        )
+
+        return self.hwnd
