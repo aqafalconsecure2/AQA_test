@@ -3,12 +3,8 @@ import os
 import time
 import sys
 import pyautogui
-import glob
-import subprocess
 import psutil
 import random
-import win32gui
-import win32con
 
 from pathlib import Path
 from datetime import datetime
@@ -154,71 +150,35 @@ def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_
         time.sleep(interval)
 
 
-def check_database(message=None, file_name=None):
+def check_database(message=None, file_name=None) -> bool:
     if message is None and file_name is None:
-        raise ValueError(
-            "Необходимо передать message или file_name"
-        )
+        raise ValueError("Необходимо передать message или file_name")
 
-    db = DatabaseReporter(
-        DB_HOST,
-        DB_PORT,
-        DB_USER,
-        DB_PASS,
-        DB_NAME
-    )
-
+    db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
     try:
         db.connect()
 
-        # Проверка сообщения
         if message is not None:
-            messages = db.fetch_messages(
-                """
-                SELECT conv_message_body
-                FROM conv_messages
-                WHERE conv_message_body LIKE %s
-                LIMIT 300;
-                """,
-                (f"%{message}%",)
+            rows = db.fetch_messages(
+                "SELECT conv_message_body FROM conv_messages "
+                "WHERE conv_message_body LIKE %s LIMIT 300;",
+                (f"%{message}%",),
             )
+            if not db.message_exists(rows, message):
+                logging.info("Сообщения ещё нет в БД: %s", message)
+                return False
 
-            if not db.message_exists(messages, message):
-                raise AssertionError(
-                    f"Сообщение не найдено в БД: {message}"
-                )
-
-            logging.info(
-                "Сообщение найдено в БД: %s", message
-            )
-
-        # Проверка файла
         if file_name is not None:
-            files = db.fetch_messages(
-                """
-                SELECT conv_file_fname
-                FROM conv_files
-                WHERE conv_file_fname = %s
-                LIMIT 300;
-                """,
-                (file_name,)
+            rows = db.fetch_messages(
+                "SELECT conv_file_fname FROM conv_files "
+                "WHERE conv_file_fname = %s LIMIT 300;",
+                (file_name,),
             )
+            if not db.message_exists(rows, file_name):
+                logging.info("Файла ещё нет в БД: %s", file_name)
+                return False
 
-            if not db.message_exists(files, file_name):
-                raise AssertionError(
-                    f"Файл не найден в БД: {file_name}"
-                )
-
-            logging.info(
-                "Файл найден в БД: %s", file_name
-            )
-
-        logging.info("Проверка БД успешно завершена")
-
-    except Exception:
-        logging.exception("Ошибка при проверке БД")
-        raise
-
+        return True
     finally:
         db.close()
 
@@ -243,6 +203,8 @@ def close_app_by_name(process_name):
 
 def main():
     logging.info("=== Запуск автоматизации ===")
+    
+    ok = False
 
     try:
          #0. Логирование
@@ -312,9 +274,8 @@ def main():
             return
 
         # 4. Запуск
-        telegram = StartApp(TELEGRAM_EXE_PATH)
+        telegram = StartApp(TELEGRAM_EXE_PATH, process_name="Telegram.exe")
         telegram.run()
-        time.sleep(2)
 
         # 5. Отправка сообщений
         messeges_telegram()
@@ -329,19 +290,13 @@ def main():
                 
         FILE_TO_SEND = fr"C:\files\Desktop_mess\{file_name}"
 
-        for file in [FILE_TO_SEND]:
-            send_file(file)
+        send_file(FILE_TO_SEND)            
         time.sleep(3)
         
         # 7. Проверка БД
-        check_database(message, file_name)
+        wait_for_db_record(lambda: check_database(message, file_name), "сообщение и файл")
         
         ok = True
-
-        #8. Закрытие приложения
-        #close_app_by_name("Telegram.exe")
-
-        #logging.info("=== Автоматизация завершена успешно ===")
 
     except Exception:
         logging.exception("Критическая ошибка в процессе выполнения")
