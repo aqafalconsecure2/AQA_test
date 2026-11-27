@@ -201,7 +201,7 @@ def close_app_by_name(process_name):
         logging.info(f"Процесс {process_name} не найден.")
 
 
-def main():
+def test_telegram_desktop():
     logging.info("=== Запуск автоматизации ===")
     
     ok = False
@@ -314,6 +314,6 @@ def main():
             logging.error("=== Автоматизация завершена с ошибкой ===")
  
 
-
 if __name__ == "__main__":
-    main()
+    import pytest
+    pytest.main([__file__, "-v"])
