@@ -106,7 +106,7 @@ def messages_discord():
 
     time.sleep(1) 
     os.startfile(DISCORD_CHAT_URL)   
-    time.sleep(4)
+    time.sleep(10)
     
     if not activate_mes_window():
         raise RuntimeError("Окно мессенджера не найдено после открытия ссылки")

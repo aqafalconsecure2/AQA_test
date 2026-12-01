@@ -3,9 +3,11 @@ import os
 import time
 import sys
 import pyautogui
-import glob
-import subprocess
 import psutil
+import random
+
+from pathlib import Path
+from datetime import datetime
 
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtCore import QMimeData, QUrl
@@ -17,30 +19,53 @@ from StartApp import StartApp
 from Messages import Messages
 from DatabaseReporter import DatabaseReporter
 from ReportFolder import ReportFolder
+from TelemostClient import TelemostClient
 
 
 # ===================== НАСТРОЙКИ =====================
 
 # Переменные БД (через ENV безопаснее)
-DB_HOST = os.getenv("DB_HOST", "192.168.6.169")
+DB_HOST = os.getenv("DB_HOST", "192.168.6.152")
 DB_PORT = os.getenv("DB_PORT", "5432")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASS = os.getenv("DB_PASS", "1234")
-DB_NAME = os.getenv("DB_NAME", "test_03_04")
+DB_USER = os.getenv("DB_USER", "test")
+DB_PASS = os.getenv("DB_PASS", "123")
+DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-url = 'https://download.messenger.yandex.ru/desktop/latest?platform=win'
-YAMESS_INSTALLER_PATH = r"C:\YaMess.exe"
-YAMESS_EXE_PATH = r'C:\Users\user01\AppData\Local\Programs\chats\Yandex Messenger.exe'
-YAMESS_VERSION_FILE = r'C:\yamess_version.txt'
-FILE_TO_SEND1 = r"C:\files\Yamess.pdf"
-#FILE_TO_SEND2 = r"C:\files\file2.pdf"
-#FILE_TO_SEND3 = r"C:\files\file3.pdf"
+DB_CHECK_TIMEOUT = 30 
+DB_CHECK_INTERVAL = 2  
+
+url = 'https://telemost.yandex.ru/download-desktop?platform=win&from=landing_telemost_b2%D1%81_install'
+YAMESS_INSTALLER_PATH = r"C:\YaTelemost.exe"
+YAMESS_EXE_PATH = r'C:\Program Files\Yandex\YandexTelemost\YandexTelemost.exe'
+YAMESS_VERSION_FILE = r'C:\yatelemost_version.txt'
 destination = YAMESS_INSTALLER_PATH
-name_mess = 'YandexMessenger'
+name_mess = 'YandexTelemost'
 install_args = ["/S"]
+message = (f"This is test {name_mess}")
 
 
 # ===================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====================
+def create_test_file(
+    folder: str,
+    prefix: str = "TestFile",
+    extension: str = ".txt",
+    size_bytes: int = 1024
+):
+    Path(folder).mkdir(parents=True, exist_ok=True)
+
+    filename = (
+        f"{prefix}_"
+        f"{datetime.now():%Y%m%d_%H%M%S}_"
+        f"{random.randint(1000, 9999)}"
+        f"{extension}"
+    )
+
+    file_path = Path(folder) / filename
+
+    with file_path.open("wb") as f:
+        f.write(os.urandom(size_bytes))
+
+    return filename
 
 def check_installer_exists(installer_path):
     if not os.path.exists(installer_path):
@@ -48,32 +73,13 @@ def check_installer_exists(installer_path):
         return False
     return True
 
-def messeges_yamess():
-    logging.info(f"Начало автоматизации {name_mess}")
+def messages_yamess():
+    logging.info(f"Начало автоматизации {name_mess}") 
 
-    time.sleep(2)
+    message_sender = Messages(f"This is test {name_mess}")
+    message_sender.run(5)
 
-    search_field = pyautogui.locateCenterOnScreen('screens/ya_icon.png', confidence=0.8)
-    if search_field:
-        pyautogui.click(search_field)
-        time.sleep(1)        
-        logging.info("Пользователь выбран")
-    else:
-        logging.error("Поле поиска не найдено на экране")
-        return
-
-    time.sleep(1)
-
-    message_field = pyautogui.locateCenterOnScreen('screens/ya_field.png', confidence=0.8)
-    if message_field:
-        pyautogui.click(message_field)
-        time.sleep(1)
-        message_sender = Messages("This is test messages_yamess")
-        message_sender.run(5)
-        logging.info("Сообщения отправлены")
-    else:
-        logging.error("Поле ввода сообщения не найдено")
-        return
+    logging.info("Сообщения отправлены")
     
 def copy_file_to_clipboard(file_path):
     if not os.path.isfile(file_path):
@@ -106,32 +112,63 @@ def send_file(file_path):
     except Exception:
         logging.exception(f"Ошибка при отправке файла '{file_path}'")
 
+def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_INTERVAL):
+    """
+    Повторяет check() до первого True или до истечения timeout.
+    По таймауту бросает AssertionError.
+    """
+    deadline = time.monotonic() + timeout
+    attempt = 0
+ 
+    while True:
+        attempt += 1
+ 
+        if check():
+            logging.info("%s найдено в БД (попытка %d)", what, attempt)
+            return
+ 
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"{what} не найдено в БД за {timeout} с ({attempt} попыток)"
+            )
+ 
+        logging.info(
+            "%s ещё не в БД, повтор через %d с (попытка %d)",
+            what, interval, attempt
+        )
+        time.sleep(interval)
 
-def check_database():
+def check_database(message=None, file_name=None) -> bool:
+    if message is None and file_name is None:
+        raise ValueError("Необходимо передать message или file_name")
+
+    db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
     try:
-        db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
         db.connect()
 
-        # Проверка сообщений
-        messages = db.fetch_messages()
+        if message is not None:
+            rows = db.fetch_messages(
+                "SELECT conv_message_body FROM conv_messages "
+                "WHERE conv_message_body LIKE %s LIMIT 300;",
+                (f"%{message}%",),
+            )
+            if not db.message_exists(rows, message):
+                logging.info("Сообщения ещё нет в БД: %s", message)
+                return False
 
-        if db.message_exists(messages, 'This is test messages_yamess'):
-            logging.info('Сообщение найдено в БД')
-        else:
-            logging.warning('Сообщение не найдено в БД')
+        if file_name is not None:
+            rows = db.fetch_messages(
+                "SELECT conv_file_fname FROM conv_files "
+                "WHERE conv_file_fname = %s LIMIT 300;",
+                (file_name,),
+            )
+            if not db.message_exists(rows, file_name):
+                logging.info("Файла ещё нет в БД: %s", file_name)
+                return False
 
-        # Проверка файлов
-        files = db.fetch_messages()
-
-        if db.message_exists(files, 'Yamess.pdf'):
-            logging.info('Файл найден в БД')
-        else:
-            logging.warning('Файл не найден в БД')
-
+        return True
+    finally:
         db.close()
-
-    except Exception:
-        logging.exception("Ошибка при работе с БД")
 
 def close_app_by_name(process_name):
     
@@ -153,6 +190,8 @@ def close_app_by_name(process_name):
 
 def main():
     logging.info("=== Запуск автоматизации ===")
+
+    ok = False
 
     try:
         # 0. настройка логирования
@@ -224,31 +263,52 @@ def main():
             return
 
         # 4. Запуск
-        yamess = StartApp(YAMESS_EXE_PATH)
-        yamess.run()
+        #yamess = StartApp(YAMESS_EXE_PATH)
+        #yamess.run()
 
-        time.sleep(15)
+        #time.sleep(15)
 
         # 5. Отправка
-        messeges_yamess()
+        client = TelemostClient()
+        client.start()
+        time.sleep(10)
+        client.connect()
+        client.open_chat("Miyamoto Musashi")
+        client.close()
+        messages_yamess()
 
         # 6. Отправка файла
-        for file in [FILE_TO_SEND1]:
-            send_file(file)
+        file_name = create_test_file(
+                            folder=r"C:\files\Desktop_mess",
+                            prefix="YaTelemost_desk",
+                            extension=".pdf",
+                            size_bytes= 1 * 616 * 816
+                        )
+        FILE_TO_SEND = fr"C:\files\Desktop_mess\{file_name}"
 
-        time.sleep(5)
-
+        send_file(FILE_TO_SEND)            
+        time.sleep(3)
+        
         # 7. Проверка БД
-        check_database()
-        time.sleep(2)
-
-        #8. Закрытие приложения
-        close_app_by_name("Yandex Messenger.exe")
-
-        logging.info("=== Автоматизация завершена успешно ===")
+        wait_for_db_record(lambda: check_database(message, file_name), "сообщение и файл")
+        
+        ok = True
 
     except Exception:
         logging.exception("Критическая ошибка в процессе выполнения")
+        raise
+
+    finally:
+        try:
+            close_app_by_name("YandexTelemost.exe")
+        except Exception:
+            logging.exception("Не удалось корректно закрыть YandexTelemost.exe")
+ 
+        if ok:
+            logging.info("=== Автоматизация завершена успешно ===")
+        else:
+            logging.error("=== Автоматизация завершена с ошибкой ===")
+ 
 
 
 if __name__ == "__main__":

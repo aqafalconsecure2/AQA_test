@@ -95,7 +95,7 @@ def messages_rocketchat():
 
     time.sleep(1) 
     os.startfile(ROCKETCAHT_CHAT_URL)   
-    time.sleep(5)
+    time.sleep(10)
        
     if not activate_mes_window():
         raise RuntimeError("Окно мессенджера не найдено после открытия ссылки")
@@ -272,10 +272,10 @@ def main():
             return
 
         # 4. Запуск
-        rocketchat = StartApp(ROCKETCHAT_EXE_PATH, process_name="Rocket.Chat.exe")
-        rocketchat.run()
+        #rocketchat = StartApp(ROCKETCHAT_EXE_PATH, process_name="Rocket.Chat.exe")
+        #rocketchat.run()
 
-        time.sleep(8)
+        #time.sleep(8)
 
         # 5. Отправка сообщений
         messages_rocketchat()

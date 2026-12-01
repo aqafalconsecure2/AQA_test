@@ -94,7 +94,7 @@ def messages_max():
 
     time.sleep(1) 
     os.startfile(MAX_CHAT_URL)   
-    time.sleep(4)
+    time.sleep(10)
     
     if not activate_max_window():
         raise RuntimeError("Окно Max не найдено после открытия ссылки")
@@ -257,10 +257,10 @@ def main():
         time.sleep(2)
         
         # 4. Запуск
-        maxmes = StartApp(MAX_EXE_PATH, process_name="Max.exe")
-        maxmes.run()
+        #maxmes = StartApp(MAX_EXE_PATH, process_name="Max.exe")
+        #maxmes.run()
 
-        time.sleep(3)
+        #time.sleep(3)
 
         # 5. Отправка сообщений
         messages_max()
