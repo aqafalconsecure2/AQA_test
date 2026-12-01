@@ -3,8 +3,6 @@ import os
 import time
 import sys
 import pyautogui
-import glob
-import subprocess
 import psutil
 import pygetwindow as gw
 import random
@@ -41,9 +39,6 @@ MAX_INSTALLER_PATH = r"C:\Max.msi"
 MAX_EXE_PATH = r'C:\Program Files\MAX\max.exe'
 MAX_VERSION_FILE = r'C:\max_version.txt'
 MAX_CHAT_URL = "https://max.ru/u/f9LHodD0cOJasSoAkae2EochQGWT1nMXrbz8DhUBhvOXZtFyhkSFepTKryY"
-#FILE_TO_SEND1 = r"C:\files\Max.pdf"
-#FILE_TO_SEND2 = r"C:\files\file2.pdf"
-#FILE_TO_SEND3 = r"C:\files\file3.pdf"
 destination = MAX_INSTALLER_PATH
 name_mess = 'Max_desk'
 #install_args = ["/VERYSILENT"]
@@ -168,71 +163,35 @@ def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_
         time.sleep(interval)
 
 
-def check_database(message=None, file_name=None):
+def check_database(message=None, file_name=None) -> bool:
     if message is None and file_name is None:
-        raise ValueError(
-            "Необходимо передать message или file_name"
-        )
+        raise ValueError("Необходимо передать message или file_name")
 
-    db = DatabaseReporter(
-        DB_HOST,
-        DB_PORT,
-        DB_USER,
-        DB_PASS,
-        DB_NAME
-    )
-
+    db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
     try:
         db.connect()
 
-        # Проверка сообщения
         if message is not None:
-            messages = db.fetch_messages(
-                """
-                SELECT conv_message_body
-                FROM conv_messages
-                WHERE conv_message_body LIKE %s
-                LIMIT 300;
-                """,
-                (f"%{message}%",)
+            rows = db.fetch_messages(
+                "SELECT conv_message_body FROM conv_messages "
+                "WHERE conv_message_body LIKE %s LIMIT 300;",
+                (f"%{message}%",),
             )
+            if not db.message_exists(rows, message):
+                logging.info("Сообщения ещё нет в БД: %s", message)
+                return False
 
-            if not db.message_exists(messages, message):
-                raise AssertionError(
-                    f"Сообщение не найдено в БД: {message}"
-                )
-
-            logging.info(
-                "Сообщение найдено в БД: %s", message
-            )
-
-        # Проверка файла
         if file_name is not None:
-            files = db.fetch_messages(
-                """
-                SELECT conv_file_fname
-                FROM conv_files
-                WHERE conv_file_fname = %s
-                LIMIT 300;
-                """,
-                (file_name,)
+            rows = db.fetch_messages(
+                "SELECT conv_file_fname FROM conv_files "
+                "WHERE conv_file_fname = %s LIMIT 300;",
+                (file_name,),
             )
+            if not db.message_exists(rows, file_name):
+                logging.info("Файла ещё нет в БД: %s", file_name)
+                return False
 
-            if not db.message_exists(files, file_name):
-                raise AssertionError(
-                    f"Файл не найден в БД: {file_name}"
-                )
-
-            logging.info(
-                "Файл найден в БД: %s", file_name
-            )
-
-        logging.info("Проверка БД успешно завершена")
-
-    except Exception:
-        logging.exception("Ошибка при проверке БД")
-        raise
-
+        return True
     finally:
         db.close()
 
@@ -256,6 +215,8 @@ def close_app_by_name(process_name):
 
 def main():
     logging.info("=== Запуск автоматизации ===")
+
+    ok = False
 
     try:
         # 0. Логирование
@@ -296,10 +257,10 @@ def main():
         time.sleep(2)
         
         # 4. Запуск
-        maxmes = StartApp(MAX_EXE_PATH)
+        maxmes = StartApp(MAX_EXE_PATH, process_name="Max.exe")
         maxmes.run()
 
-        time.sleep(10)
+        time.sleep(3)
 
         # 5. Отправка сообщений
         messages_max()
@@ -309,25 +270,25 @@ def main():
                             folder=r"C:\files\Desktop_mess",
                             prefix="Max_desk",
                             extension=".pdf",
-                            size_bytes= 1 * 126 * 136
+                            size_bytes= 1 * 526 * 766
                         )
         FILE_TO_SEND = fr"C:\files\Desktop_mess\{file_name}"
 
-        for file in [FILE_TO_SEND]:
-            send_file(file)
-        time.sleep(4)
+        send_file(FILE_TO_SEND)            
+        time.sleep(3)
         
-        # 7. Проверка БД
-        check_database(message, file_name)
-
+        # 7. Проверка БД        
+        wait_for_db_record(lambda: check_database(message, file_name), "сообщение и файл")
+        
         ok = True
 
     except Exception:
         logging.exception("Критическая ошибка в процессе выполнения")
+        raise
 
     finally:
         try:
-            close_app_by_name("max.exe")
+            close_app_by_name("Max.exe")
         except Exception:
             logging.exception("Не удалось корректно закрыть Max.exe")
  
