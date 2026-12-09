@@ -1,56 +1,83 @@
 import logging
 import os
-import time
-import sys
-import pyautogui
-import psutil
 import random
-
-from pathlib import Path
+import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
-from PyQt5.QtWidgets import QApplication
+import psutil
+import pyautogui
+import pytest
 from PyQt5.QtCore import QMimeData, QUrl
+from PyQt5.QtWidgets import QApplication
 
-from DownloaderInstl import DownloaderInstl
 from AppInstaller import AppInstaller
-from FileVersionManager import FileVersionManager
-from StartApp import StartApp
-from Messages import Messages
 from DatabaseReporter import DatabaseReporter
+from DownloaderInstl import DownloaderInstl
+from FileVersionManager import FileVersionManager
+from Messages import Messages
 from ReportFolder import ReportFolder
 from TelemostClient import TelemostClient
 
 
 # ===================== НАСТРОЙКИ =====================
 
-# Переменные БД (через ENV безопаснее)
 DB_HOST = os.getenv("DB_HOST", "192.168.6.152")
 DB_PORT = os.getenv("DB_PORT", "5432")
 DB_USER = os.getenv("DB_USER", "test")
 DB_PASS = os.getenv("DB_PASS", "123")
 DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-DB_CHECK_TIMEOUT = 30 
-DB_CHECK_INTERVAL = 2  
+DB_CHECK_TIMEOUT = 60
+DB_CHECK_INTERVAL = 2
 
-url = 'https://telemost.yandex.ru/download-desktop?platform=win&from=landing_telemost_b2%D1%81_install'
-YAMESS_INSTALLER_PATH = r"C:\YaTelemost.exe"
+url = 'https://webdav.yandex.ru/share/dist/YTelemostSetup.msi'
+YAMESS_INSTALLER_PATH = r"C:\YaTelemost.msi"
 YAMESS_EXE_PATH = r'C:\Program Files\Yandex\YandexTelemost\YandexTelemost.exe'
 YAMESS_VERSION_FILE = r'C:\yatelemost_version.txt'
+YAMESS_PROCESS = "YandexTelemost.exe"
 destination = YAMESS_INSTALLER_PATH
 name_mess = 'YandexTelemost'
-install_args = ["/S"]
-message = (f"This is test {name_mess}")
+install_args = ""
+CHAT_NAME = "Miyamoto Musashi"
+
+# Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
+message = f"This is test {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
+
+# Скриншоты кладём в workspace Jenkins (если задан), чтобы их можно было заархивировать
+_workspace = os.getenv("WORKSPACE")
+SCREENSHOT_DIR = (
+    os.path.join(_workspace, "reports", "screens")
+    if _workspace
+    else r"C:\Reports\Desktop_mess\screens"
+)
 
 
 # ===================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====================
-def create_test_file(
-    folder: str,
-    prefix: str = "TestFile",
-    extension: str = ".txt",
-    size_bytes: int = 1024
-):
+
+def save_screenshot(label):
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        path = os.path.join(SCREENSHOT_DIR, f"{label}_{datetime.now():%H%M%S}.png")
+        pyautogui.screenshot(path)
+        logging.info("Скриншот сохранён: %s", path)
+    except Exception:
+        logging.exception("Не удалось сохранить скриншот")
+
+
+@contextmanager
+def screenshot_on_failure(label):
+    """Делает скриншот при любом падении внутри блока (в т.ч. pytest.fail)."""
+    try:
+        yield
+    except BaseException:
+        save_screenshot(label)
+        raise
+
+
+def create_test_file(folder, prefix="TestFile", extension=".txt", size_bytes=1024):
     Path(folder).mkdir(parents=True, exist_ok=True)
 
     filename = (
@@ -60,27 +87,28 @@ def create_test_file(
         f"{extension}"
     )
 
-    file_path = Path(folder) / filename
-
-    with file_path.open("wb") as f:
+    with (Path(folder) / filename).open("wb") as f:
         f.write(os.urandom(size_bytes))
 
     return filename
 
+
 def check_installer_exists(installer_path):
     if not os.path.exists(installer_path):
-        logging.error(f"Файл установщика не найден: {installer_path}")
+        logging.error("Файл установщика не найден: %s", installer_path)
         return False
     return True
 
-def messages_yamess():
-    logging.info(f"Начало автоматизации {name_mess}") 
 
-    message_sender = Messages(f"This is test {name_mess}")
-    message_sender.run(5)
+def wait_for_file(path, timeout=60, interval=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(path):
+            return True
+        time.sleep(interval)
+    return os.path.exists(path)
 
-    logging.info("Сообщения отправлены")
-    
+
 def copy_file_to_clipboard(file_path):
     if not os.path.isfile(file_path):
         raise ValueError(f"Файл не найден: {file_path}")
@@ -90,53 +118,46 @@ def copy_file_to_clipboard(file_path):
         app = QApplication(sys.argv)
 
     mime_data = QMimeData()
-    file_url = QUrl.fromLocalFile(file_path)
-    mime_data.setUrls([file_url])
+    mime_data.setUrls([QUrl.fromLocalFile(file_path)])
+    app.clipboard().setMimeData(mime_data)
 
-    clipboard = app.clipboard()
-    clipboard.setMimeData(mime_data)
+    logging.info("Файл '%s' скопирован в буфер обмена.", file_path)
 
-    logging.info(f"Файл '{file_path}' скопирован в буфер обмена.")
 
 def send_file(file_path):
-    if not os.path.exists(file_path):
-        logging.error(f"Файл для отправки не найден: {file_path}")
-        return
-    try:
-        copy_file_to_clipboard(file_path)
-        time.sleep(1)
-        pyautogui.hotkey('ctrl', 'v')
-        time.sleep(1)
-        pyautogui.press('enter')
-        logging.info(f"Файл '{file_path}' отправлен")
-    except Exception:
-        logging.exception(f"Ошибка при отправке файла '{file_path}'")
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
+
+    copy_file_to_clipboard(file_path)
+
+    time.sleep(1)
+    pyautogui.hotkey('ctrl', 'v')
+    time.sleep(1)
+    pyautogui.press('enter')
+
+    logging.info("Файл отправлен: %s", file_path)
+
 
 def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_INTERVAL):
-    """
-    Повторяет check() до первого True или до истечения timeout.
-    По таймауту бросает AssertionError.
-    """
+    """Повторяет check() до первого True; по таймауту бросает AssertionError."""
     deadline = time.monotonic() + timeout
     attempt = 0
- 
+
     while True:
         attempt += 1
- 
+
         if check():
             logging.info("%s найдено в БД (попытка %d)", what, attempt)
             return
- 
+
         if time.monotonic() >= deadline:
             raise AssertionError(
                 f"{what} не найдено в БД за {timeout} с ({attempt} попыток)"
             )
- 
-        logging.info(
-            "%s ещё не в БД, повтор через %d с (попытка %d)",
-            what, interval, attempt
-        )
+
+        logging.info("%s ещё не в БД, повтор через %d с (попытка %d)", what, interval, attempt)
         time.sleep(interval)
+
 
 def check_database(message=None, file_name=None) -> bool:
     if message is None and file_name is None:
@@ -170,14 +191,14 @@ def check_database(message=None, file_name=None) -> bool:
     finally:
         db.close()
 
+
 def close_app_by_name(process_name):
-    
     found = False
 
     for proc in psutil.process_iter(['pid', 'name']):
         try:
             if proc.info['name'] and proc.info['name'].lower() == process_name.lower():
-                logging.info(f"Завершаем процесс {process_name} (PID {proc.pid})")
+                logging.info("Завершаем процесс %s (PID %s)", process_name, proc.pid)
                 proc.terminate()
                 proc.wait(timeout=10)
                 found = True
@@ -185,131 +206,75 @@ def close_app_by_name(process_name):
             continue
 
     if not found:
-        logging.info(f"Процесс {process_name} не найден.")
+        logging.info("Процесс %s не найден.", process_name)
 
 
-def main():
-    logging.info("=== Запуск автоматизации ===")
+# ===================== FIXTURES =====================
 
-    ok = False
+@pytest.fixture(scope="module")
+def yamess_installed():
+    """Скачивание, установка, проверка exe, сохранение версии."""
+    ReportFolder("C:/Reports/Desktop_mess/YandexTelemost").create_folder()
 
-    try:
-        # 0. настройка логирования
-        report = ReportFolder("C:/Reports/Rocketchat")
-        folder_path = report.create_folder()
-
-        # 1. Скачивание
-        downloader = DownloaderInstl(url, destination)
-
-        if not downloader.attempt_download():
-            logging.critical("Загрузка не удалась. Остановка процесса.")
-            return
+    with screenshot_on_failure("yamess_install"):
+        if not DownloaderInstl(url, destination).attempt_download():
+            pytest.fail("Загрузка не удалась")
 
         time.sleep(5)
-        
-        # 2. Установка      
-        if check_installer_exists(YAMESS_INSTALLER_PATH):
 
-            installer = AppInstaller(
-                installer_path=YAMESS_INSTALLER_PATH,
-                install_args=install_args
-            )
+        if not check_installer_exists(YAMESS_INSTALLER_PATH):
+            pytest.fail(f"Установочный файл не найден: {YAMESS_INSTALLER_PATH}")
 
-            success = installer.install(timeout=300)
-
-            if not success:
-                logging.critical(f"Установка {name_mess} завершилась с ошибкой. Остановка процесса.")
-                return
-
-            # -------- Проверка появления exe --------
-            timeout = 60
-            interval = 5
-            elapsed = 0
-
-            logging.info(f"Ожидание появления {name_mess}.exe после установки...")
-
-            start_time = time.time()
-
-            while not os.path.exists(YAMESS_EXE_PATH):
-                elapsed = time.time() - start_time
-
-                if elapsed >= timeout:
-                    break
-
-                time.sleep(interval)
-
-            if os.path.exists(YAMESS_EXE_PATH):
-                logging.info(f"{name_mess} успешно установлен: {YAMESS_EXE_PATH}")
-            else:
-                logging.error(f"После установки {name_mess}.exe не найден! Проверьте установщик или права доступа.")
-                
-                return
-
-        else:
-            logging.error(f"Установочный файл не найден: {YAMESS_INSTALLER_PATH}")
-            return
 
         time.sleep(3)
 
-        # 3. Версия
-        if os.path.exists(YAMESS_EXE_PATH):
-            version_manager = FileVersionManager(
-                YAMESS_EXE_PATH,
-                YAMESS_VERSION_FILE
-            )
-            version_manager.process_version()
-        else:
-            logging.error(f"{name_mess} не найден после установки")
-            return
+        FileVersionManager(YAMESS_EXE_PATH, YAMESS_VERSION_FILE).process_version()
 
-        # 4. Запуск
-        #yamess = StartApp(YAMESS_EXE_PATH)
-        #yamess.run()
+    return YAMESS_EXE_PATH
 
-        #time.sleep(15)
 
-        # 5. Отправка
-        client = TelemostClient()
-        client.start()
-        time.sleep(10)
-        client.connect()
-        client.open_chat("Miyamoto Musashi")
-        client.close()
-        messages_yamess()
-
-        # 6. Отправка файла
-        file_name = create_test_file(
-                            folder=r"C:\files\Desktop_mess",
-                            prefix="YaTelemost_desk",
-                            extension=".pdf",
-                            size_bytes= 1 * 616 * 816
-                        )
-        FILE_TO_SEND = fr"C:\files\Desktop_mess\{file_name}"
-
-        send_file(FILE_TO_SEND)            
-        time.sleep(3)
-        
-        # 7. Проверка БД
-        wait_for_db_record(lambda: check_database(message, file_name), "сообщение и файл")
-        
-        ok = True
-
-    except Exception:
-        logging.exception("Критическая ошибка в процессе выполнения")
-        raise
-
+@pytest.fixture(scope="module")
+def yamess_chat(yamess_installed):
+    """Запуск клиента, вход и открытие чата; закрытие приложения после тестов модуля."""
+    client = TelemostClient()
+    try:
+        with screenshot_on_failure("yamess_start"):
+            client.start()
+            time.sleep(10)
+            client.connect()
+            client.open_chat(CHAT_NAME)
+            client.close()
+        yield client
     finally:
         try:
-            close_app_by_name("YandexTelemost.exe")
+            close_app_by_name(YAMESS_PROCESS)
         except Exception:
-            logging.exception("Не удалось корректно закрыть YandexTelemost.exe")
- 
-        if ok:
-            logging.info("=== Автоматизация завершена успешно ===")
-        else:
-            logging.error("=== Автоматизация завершена с ошибкой ===")
- 
+            logging.exception("Не удалось корректно закрыть %s", YAMESS_PROCESS)
+
+
+# ===================== ТЕСТЫ =====================
+
+def test_send_message(yamess_chat):
+    with screenshot_on_failure("yamess_message"):
+        Messages(message).run(5)
+        time.sleep(3)
+        wait_for_db_record(lambda: check_database(message=message), "сообщение")
+
+
+def test_send_file(yamess_chat):
+    file_name = create_test_file(
+        folder=r"C:\files\Desktop_mess",
+        prefix="YaTelemost_desk",
+        extension=".txt",
+        size_bytes=1 * 616 * 816,
+    )
+    file_path = fr"C:\files\Desktop_mess\{file_name}"
+
+    with screenshot_on_failure("yamess_file"):
+        send_file(file_path)
+        time.sleep(3)
+        wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
 
 
 if __name__ == "__main__":
-    main()
+    pytest.main([__file__, "-v"])

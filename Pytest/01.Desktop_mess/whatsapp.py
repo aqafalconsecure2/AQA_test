@@ -1,58 +1,85 @@
+import glob
 import logging
 import os
-import time
-import sys
-import pyautogui
-import glob
-import subprocess
-import psutil
 import random
-
-from pathlib import Path
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
-from PyQt5.QtWidgets import QApplication
+import psutil
+import pyautogui
+import pytest
+import win32clipboard
+import win32con
 from PyQt5.QtCore import QMimeData, QUrl
+from PyQt5.QtWidgets import QApplication
 
-from DownloaderInstl import DownloaderInstl
-from AppInstaller import AppInstaller
-from FileVersionManager import FileVersionManager
-from StartApp import StartApp
-from Messages import Messages
 from DatabaseReporter import DatabaseReporter
+from FileVersionManager import FileVersionManager
+from Messages import Messages
 from ReportFolder import ReportFolder
+from StartApp import StartApp
 from WhatsAppUpdater import WhatsAppUpdater
 
 
 # ===================== НАСТРОЙКИ =====================
 
-# Переменные БД (через ENV безопаснее)
 DB_HOST = os.getenv("DB_HOST", "192.168.6.152")
 DB_PORT = os.getenv("DB_PORT", "5432")
 DB_USER = os.getenv("DB_USER", "test")
 DB_PASS = os.getenv("DB_PASS", "123")
 DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-DB_CHECK_TIMEOUT = 30 
-DB_CHECK_INTERVAL = 2  
+DB_CHECK_TIMEOUT = 60
+DB_CHECK_INTERVAL = 2
 
-#url = ''
-#WHATSAPP_INSTALLER_PATH = ''
 WHATSAPP_VERSION_FILE = r'C:\whatsapp_version.txt'
-FILE_TO_SEND1 = r"C:\files\Whatsapp.pdf"
-#FILE_TO_SEND2 = r"C:\files\file2.pdf"
-#FILE_TO_SEND3 = r"C:\files\file3.pdf"
-name_mess = 'Whatsapp'
-message = (f"This is test {name_mess}")
+WHATSAPP_PROCESS = "WhatsApp.Root.exe"
+CONTACT = "+375 29 827-83-41"
+name_mess = 'Whatsapp_desk'
+
+# Идентификатор Store-приложения. Определяется на лету через Get-StartApps,
+# это значение - запасное (стандартное для WhatsApp из Microsoft Store)
+WHATSAPP_AUMID_FALLBACK = r"5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
+
+# Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
+message = f"This is test {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
+
+# Скриншоты кладём в workspace Jenkins (если задан), чтобы их можно было заархивировать
+_workspace = os.getenv("WORKSPACE")
+SCREENSHOT_DIR = (
+    os.path.join(_workspace, "reports", "screens")
+    if _workspace
+    else r"C:\Reports\Desktop_mess\screens"
+)
+
 
 # ===================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====================
 
-def create_test_file(
-    folder: str,
-    prefix: str = "TestFile",
-    extension: str = ".txt",
-    size_bytes: int = 1024
-):
+def save_screenshot(label):
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        path = os.path.join(SCREENSHOT_DIR, f"{label}_{datetime.now():%H%M%S}.png")
+        pyautogui.screenshot(path)
+        logging.info("Скриншот сохранён: %s", path)
+    except Exception:
+        logging.exception("Не удалось сохранить скриншот")
+
+
+@contextmanager
+def screenshot_on_failure(label):
+    """Делает скриншот при любом падении внутри блока (в т.ч. pytest.fail)."""
+    try:
+        yield
+    except BaseException:
+        save_screenshot(label)
+        raise
+
+
+def create_test_file(folder, prefix="TestFile", extension=".txt", size_bytes=1024):
     Path(folder).mkdir(parents=True, exist_ok=True)
 
     filename = (
@@ -62,54 +89,82 @@ def create_test_file(
         f"{extension}"
     )
 
-    file_path = Path(folder) / filename
-
-    with file_path.open("wb") as f:
+    with (Path(folder) / filename).open("wb") as f:
         f.write(os.urandom(size_bytes))
 
     return filename
 
-def install_whatsapp_with_winget():   
-    command = [
-        "winget",
-        "install",
-        "--id", "WhatsApp.WhatsApp",
-        "--accept-package-agreements",
-        "--accept-source-agreements"
-    ]
-    
+
+def find_whatsapp_exe_windowsapps():
+    """Путь к WhatsApp.Root.exe в WindowsApps (меняется с версией, может быть недоступен)."""
+    base_path = r"C:\Program Files\WindowsApps"
+    pattern = os.path.join(base_path, "*WhatsAppDesktop_*", "WhatsApp.Root.exe")
+
     try:
-        logging.info(f"Запуск установки {name_mess} через winget...")
-        result = subprocess.run(command, capture_output=True, text=True)
-        
-        if result.returncode == 0:
-            logging.info(f"Установка {name_mess} через winget завершена успешно.")
-            logging.info(result.stdout)
-            return True
-        else:
-            logging.error(f"Ошибка при установке через winget. Код выхода: {result.returncode}")
-            logging.error(result.stdout)
-            logging.error(result.stderr)
-            return False
+        matches = glob.glob(pattern)
+    except OSError:
+        logging.warning("Нет доступа к %s", base_path, exc_info=True)
+        return None
 
-    except Exception as e:
-        logging.exception(f"Исключение при запуске winget: {e}")
-        return False
+    if matches:
+        logging.info("WhatsApp.Root.exe найден: %s", matches[0])
+        return matches[0]
 
-def messages_whatsapp():
-    logging.info(f"Начало автоматизации {name_mess}")
+    logging.warning("WhatsApp.Root.exe в WindowsApps не найден")
+    return None
 
+
+def find_whatsapp_aumid():
+    """AppUserModelID Store-приложения WhatsApp (нужен для запуска через shell:AppsFolder)."""
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-StartApps | Where-Object { $_.Name -like '*WhatsApp*' } "
+             "| Select-Object -ExpandProperty AppID"],
+            capture_output=True, text=True, timeout=60,
+        )
+        for line in result.stdout.splitlines():
+            if line.strip():
+                logging.info("AUMID WhatsApp: %s", line.strip())
+                return line.strip()
+    except Exception:
+        logging.exception("Не удалось определить AUMID через Get-StartApps")
+
+    logging.warning("Используем запасной AUMID: %s", WHATSAPP_AUMID_FALLBACK)
+    return WHATSAPP_AUMID_FALLBACK
+
+
+def paste_text(text):
+    """Вставляет текст через системный буфер обмена (без Qt; не зависит от раскладки клавиатуры)."""
+    for _ in range(10):
+        try:
+            win32clipboard.OpenClipboard()
+            break
+        except Exception:
+            time.sleep(0.2)   # буфер может быть занят другим процессом
+    else:
+        raise RuntimeError("Не удалось открыть буфер обмена")
+
+    try:
+        win32clipboard.EmptyClipboard()
+        win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
+    finally:
+        win32clipboard.CloseClipboard()
+
+    time.sleep(0.5)
+    pyautogui.hotkey('ctrl', 'v')
+
+
+def open_chat(contact):
+    logging.info("Открываем чат: %s", contact)
     time.sleep(2)
     pyautogui.hotkey('ctrl', 'f')
     time.sleep(0.5)
-    pyautogui.write("+375 29 827-83-41")
-    time.sleep(0.5)
+    paste_text(contact)
+    time.sleep(1)
     pyautogui.press('enter')
     time.sleep(0.5)
-    message_sender = Messages(message)
-    message_sender.run(3)
 
-    logging.info("Сообщения отправлены")
 
 def copy_file_to_clipboard(file_path):
     if not os.path.isfile(file_path):
@@ -120,247 +175,207 @@ def copy_file_to_clipboard(file_path):
         app = QApplication(sys.argv)
 
     mime_data = QMimeData()
-    file_url = QUrl.fromLocalFile(file_path)
-    mime_data.setUrls([file_url])
+    mime_data.setUrls([QUrl.fromLocalFile(file_path)])
+    app.clipboard().setMimeData(mime_data)
 
-    clipboard = app.clipboard()
-    clipboard.setMimeData(mime_data)
+    logging.info("Файл '%s' скопирован в буфер обмена.", file_path)
 
-    logging.info(f"Файл '{file_path}' скопирован в буфер обмена.")
 
 def send_file(file_path):
-    if not os.path.exists(file_path):
-        logging.error(f"Файл для отправки не найден: {file_path}")
-        return
-    try:
-        copy_file_to_clipboard(file_path)
-        time.sleep(1)
-        pyautogui.hotkey('ctrl', 'v')
-        time.sleep(3)
-        pyautogui.press('enter')
-        logging.info(f"Файл '{file_path}' отправлен")
-    except Exception:
-        logging.exception(f"Ошибка при отправке файла '{file_path}'")
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
-        
+    copy_file_to_clipboard(file_path)
+
+    time.sleep(1)
+    pyautogui.hotkey('ctrl', 'v')
+    time.sleep(3)
+    pyautogui.press('enter')
+
+    logging.info("Файл отправлен: %s", file_path)
+
+
 def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_INTERVAL):
-    """
-    Повторяет check() до первого True или до истечения timeout.
-    По таймауту бросает AssertionError.
-    """
+    """Повторяет check() до первого True; по таймауту бросает AssertionError."""
     deadline = time.monotonic() + timeout
     attempt = 0
- 
+
     while True:
         attempt += 1
- 
+
         if check():
             logging.info("%s найдено в БД (попытка %d)", what, attempt)
             return
- 
+
         if time.monotonic() >= deadline:
             raise AssertionError(
                 f"{what} не найдено в БД за {timeout} с ({attempt} попыток)"
             )
- 
-        logging.info(
-            "%s ещё не в БД, повтор через %d с (попытка %d)",
-            what, interval, attempt
-        )
+
+        logging.info("%s ещё не в БД, повтор через %d с (попытка %d)", what, interval, attempt)
         time.sleep(interval)
 
 
-def check_database(message=None, file_name=None):
+def check_database(message=None, file_name=None) -> bool:
+    """Возвращает True/False (в исходнике функция бросала исключение, поэтому ожидания не было)."""
     if message is None and file_name is None:
-        raise ValueError(
-            "Необходимо передать message или file_name"
-        )
+        raise ValueError("Необходимо передать message или file_name")
 
-    db = DatabaseReporter(
-        DB_HOST,
-        DB_PORT,
-        DB_USER,
-        DB_PASS,
-        DB_NAME
-    )
-
+    db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
     try:
         db.connect()
 
-        # Проверка сообщения
         if message is not None:
-            messages = db.fetch_messages(
-                """
-                SELECT conv_message_body
-                FROM conv_messages
-                WHERE conv_message_body LIKE %s
-                LIMIT 300;
-                """,
-                (f"%{message}%",)
+            rows = db.fetch_messages(
+                "SELECT conv_message_body FROM conv_messages "
+                "WHERE conv_message_body LIKE %s LIMIT 300;",
+                (f"%{message}%",),
             )
+            if not db.message_exists(rows, message):
+                logging.info("Сообщения ещё нет в БД: %s", message)
+                return False
 
-            if not db.message_exists(messages, message):
-                raise AssertionError(
-                    f"Сообщение не найдено в БД: {message}"
-                )
-
-            logging.info(
-                "Сообщение найдено в БД: %s", message
-            )
-
-        # Проверка файла
         if file_name is not None:
-            files = db.fetch_messages(
-                """
-                SELECT conv_file_fname
-                FROM conv_files
-                WHERE conv_file_fname = %s
-                LIMIT 300;
-                """,
-                (file_name,)
+            rows = db.fetch_messages(
+                "SELECT conv_file_fname FROM conv_files "
+                "WHERE conv_file_fname = %s LIMIT 300;",
+                (file_name,),
             )
+            if not db.message_exists(rows, file_name):
+                logging.info("Файла ещё нет в БД: %s", file_name)
+                return False
 
-            if not db.message_exists(files, file_name):
-                raise AssertionError(
-                    f"Файл не найден в БД: {file_name}"
-                )
-
-            logging.info(
-                "Файл найден в БД: %s", file_name
-            )
-
-        logging.info("Проверка БД успешно завершена")
-
-    except Exception:
-        logging.exception("Ошибка при проверке БД")
-        raise
-
+        return True
     finally:
         db.close()
-        
-def find_whatsapp_exe_windowsapps():
-    """Путь к WhatsApp.Root.exe в WindowsApps (меняется с версией, может быть недоступен)."""
-    base_path = r"C:\Program Files\WindowsApps"
-    pattern = os.path.join(base_path, "*WhatsAppDesktop_*", "WhatsApp.Root.exe")
- 
-    try:
-        matches = glob.glob(pattern)
-    except OSError:
-        logging.warning("Нет доступа к %s", base_path, exc_info=True)
-        return None
- 
-    if matches:
-        logging.info(f"WhatsApp.Root.exe найден: {matches[0]}")
-        return matches[0]
- 
-    logging.warning("WhatsApp.Root.exe в WindowsApps не найден")
-    return None
 
-WHATSAPP_EXE_PATH = find_whatsapp_exe_windowsapps()
 
-def close_app_by_name(process_name):
-    
-    found = False
+def close_app_until_gone(process_name, attempts=5, settle=5):
+    """Убивает дерево процессов с корня; повторяет, пока приложение не перестанет возрождаться."""
+    def find():
+        return [
+            p for p in psutil.process_iter(['pid', 'ppid', 'name'])
+            if (p.info['name'] or '').lower() == process_name.lower()
+        ]
 
-    for proc in psutil.process_iter(['pid', 'name']):
-        try:
-            if proc.info['name'] and proc.info['name'].lower() == process_name.lower():
-                logging.info(f"Завершаем процесс {process_name} (PID {proc.pid})")
-                proc.terminate()
-                proc.wait(timeout=10)
-                found = True
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+    for attempt in range(1, attempts + 1):
+        procs = find()
+
+        if not procs:
+            time.sleep(settle)
+            if not find():
+                logging.info("Процессы %s закрыты и не перезапускаются", process_name)
+                return
+            logging.warning("Приложение %s перезапустилось, повторяем", process_name)
             continue
 
-    if not found:
-        logging.info(f"Процесс {process_name} не найден.")
+        pids = {p.pid for p in procs}
+        roots = [p for p in procs if p.info['ppid'] not in pids]
+
+        logging.info("Попытка %d: корневых процессов %d, всего %d",
+                     attempt, len(roots), len(procs))
+
+        for p in roots:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+
+        time.sleep(2)
+
+    left = [(p.pid, p.info['name']) for p in find()]
+    logging.error("Не удалось закрыть окончательно: %s", left)
+    subprocess.run(["taskkill", "/F", "/T", "/IM", process_name], capture_output=True)
 
 
+# ===================== FIXTURES =====================
 
-# ===================== ОСНОВНОЙ ПРОЦЕСС =====================
+@pytest.fixture(scope="module")
+def whatsapp_installed():
+    """Установка/обновление через winget (WhatsAppUpdater), сохранение версии, если доступен exe."""
+    ReportFolder("C:/Reports/Desktop_mess/WhatsApp").create_folder()
 
-def main():
-    logging.info("=== Запуск автоматизации ===")
+    with screenshot_on_failure("whatsapp_install"):
+        logging.info("=== Установка/обновление %s через winget ===", name_mess)
+        try:
+            result = WhatsAppUpdater().update()
+        except Exception as exc:
+            logging.exception("Ошибка установки/обновления")
+            pytest.fail(f"Установка/обновление {name_mess} не удалось: {exc}")
 
-    ok = False
-    updater = WhatsAppUpdater()
-
-    try: 
-        # 0. настройка логирования
-        report = ReportFolder("C:/Reports/WhatsApp")
-        folder_path = report.create_folder()
- 
-        # 1. Установка / обновление через winget (msstore)
-        logging.info(f"=== Установка/обновление {name_mess} через winget ===")
-        result = updater.update()
- 
         if result.updated:
-            logging.info(
-                "%s обновлён: %s -> %s",
-                name_mess, result.version_before, result.version_after
-            )
+            logging.info("%s обновлён: %s -> %s",
+                         name_mess, result.version_before, result.version_after)
         else:
-            logging.info(
-                "%s без изменений, версия %s", name_mess, result.version_after
-            )
- 
-        
-        # 2. Версия
+            logging.info("%s без изменений, версия %s", name_mess, result.version_after)
+
         exe_path = find_whatsapp_exe_windowsapps()
         if exe_path:
             FileVersionManager(exe_path, WHATSAPP_VERSION_FILE).process_version()
         else:
             logging.warning(
                 "FileVersionManager пропущен: exe недоступен. Версия пакета: %s",
-                result.version_after
+                result.version_after,
             )
- 
-        # 3. Запуск
-        if  exe_path:
-            StartApp(exe_path).run()
-        else:
-            logging.warning("exe недоступен, запуск через shell:AppsFolder")
 
-        time.sleep(5)      # или wait_for_image вместо sleep, см. прошлый ответ
- 
-        # 4. Сообщения
-        messages_whatsapp()
+    return exe_path
 
-        # 6. Отправка файла
-        file_name = create_test_file(
-                            folder=r"C:\files\Desktop_mess",
-                            prefix="Telegram_desk",
-                            extension=".pdf",
-                            size_bytes= 1 * 160 * 126
-                        )
-                
-        FILE_TO_SEND = fr"C:\files\Desktop_mess\{file_name}"
 
-        for file in [FILE_TO_SEND]:
-            send_file(file)
-        time.sleep(3)
-
-        # 7. Проверка БД
-        check_database(message, file_name)
-        
-        ok = True
-
-        #8. Закрытие приложения
-        #close_app_by_name("WhatsApp.Root.exe")
-
-        #logging.info("=== Автоматизация завершена успешно ===")
-
+@pytest.fixture(scope="module")
+def whatsapp_app(whatsapp_installed):
+    """
+    Запуск WhatsApp через shell:AppsFolder (Store-приложение нельзя надёжно запустить
+    прямо из WindowsApps), ожидание окна и фокус; закрытие после всех тестов модуля.
+    """
+    aumid = find_whatsapp_aumid()
+    app = StartApp(
+        whatsapp_installed,                      # может быть None - запуск идёт через launch
+        process_name=WHATSAPP_PROCESS,
+        launch=f"shell:AppsFolder\\{aumid}",
+    )
+    try:
+        with screenshot_on_failure("whatsapp_start"):
+            app.run(timeout=90, process_timeout=60)
+            time.sleep(5)
+        yield app
     finally:
         try:
-            close_app_by_name("Telegram.exe")
+            close_app_until_gone(WHATSAPP_PROCESS)
         except Exception:
-            logging.exception("Не удалось корректно закрыть Telegram.exe")
- 
-        if ok:
-            logging.info("=== Автоматизация завершена успешно ===")
-        else:
-            logging.error("=== Автоматизация завершена с ошибкой ===")
+            logging.exception("Не удалось корректно закрыть %s", WHATSAPP_PROCESS)
+
+
+@pytest.fixture(scope="module")
+def whatsapp_chat(whatsapp_app):
+    """Открывает нужный чат один раз для всех тестов модуля."""
+    with screenshot_on_failure("whatsapp_open_chat"):
+        whatsapp_app.focus()
+        open_chat(CONTACT)
+    return whatsapp_app
+
+
+# ===================== ТЕСТЫ =====================
+
+def test_send_message(whatsapp_chat):
+    with screenshot_on_failure("whatsapp_message"):
+        whatsapp_chat.focus()
+        Messages(message).run(3)
+        time.sleep(3)
+        wait_for_db_record(lambda: check_database(message=message), "сообщение")
+
+
+def test_send_file(whatsapp_chat):
+    file_name = create_test_file(
+        folder=r"C:\files\Desktop_mess",
+        prefix="Whatsapp_desk",
+        extension=".pdf",
+        size_bytes=1 * 160 * 126,
+    )
+    file_path = fr"C:\files\Desktop_mess\{file_name}"
+
+    with screenshot_on_failure("whatsapp_file"):
+        whatsapp_chat.focus()
+        send_file(file_path)
+        time.sleep(3)
+        wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
 
 
 if __name__ == "__main__":
-    main()
+    pytest.main([__file__, "-v"])

@@ -16,8 +16,7 @@ class AppInstaller:
                 "msiexec",
                 "/i",
                 self.installer_path,
-                "/qn",
-                "/norestart",
+                "/qn",                
             ] + self.install_args
 
         # Если EXE — запускаем напрямую
