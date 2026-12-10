@@ -32,7 +32,7 @@ DB_USER = os.getenv("DB_USER", "test")
 DB_PASS = os.getenv("DB_PASS", "123")
 DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-DB_CHECK_TIMEOUT = 60
+DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 url = 'https://statics.teams.cdn.office.net/production-windows-x86/lkg/MSTeamsSetup.exe'
@@ -344,6 +344,7 @@ def teams_chat(teams_app):
     """Открывает нужный чат один раз для всех тестов модуля."""
     with screenshot_on_failure("teams_open_chat"):
         teams_app.focus()
+        time.sleep(5)
         open_chat(CONTACT_NAME)
     return teams_app
 

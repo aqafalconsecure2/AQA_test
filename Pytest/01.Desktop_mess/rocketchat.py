@@ -34,7 +34,7 @@ DB_USER = os.getenv("DB_USER", "test")
 DB_PASS = os.getenv("DB_PASS", "123")
 DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-DB_CHECK_TIMEOUT = 60
+DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 url = 'https://releases.rocket.chat/desktop/latest/download'

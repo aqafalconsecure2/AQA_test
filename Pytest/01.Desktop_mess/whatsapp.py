@@ -33,7 +33,7 @@ DB_USER = os.getenv("DB_USER", "test")
 DB_PASS = os.getenv("DB_PASS", "123")
 DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-DB_CHECK_TIMEOUT = 60
+DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 WHATSAPP_VERSION_FILE = r'C:\whatsapp_version.txt'
@@ -347,6 +347,7 @@ def whatsapp_chat(whatsapp_app):
     """Открывает нужный чат один раз для всех тестов модуля."""
     with screenshot_on_failure("whatsapp_open_chat"):
         whatsapp_app.focus()
+        time.sleep(10)
         open_chat(CONTACT)
     return whatsapp_app
 
@@ -356,6 +357,7 @@ def whatsapp_chat(whatsapp_app):
 def test_send_message(whatsapp_chat):
     with screenshot_on_failure("whatsapp_message"):
         whatsapp_chat.focus()
+        #time.sleep(10)
         Messages(message).run(3)
         time.sleep(3)
         wait_for_db_record(lambda: check_database(message=message), "сообщение")

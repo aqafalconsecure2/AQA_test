@@ -31,7 +31,7 @@ DB_USER = os.getenv("DB_USER", "test")
 DB_PASS = os.getenv("DB_PASS", "123")
 DB_NAME = os.getenv("DB_NAME", "test_qa")
 
-DB_CHECK_TIMEOUT = 60
+DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 url = 'https://apps.webinar.ru/weteams/linkchats-desktop.exe?ubtcuid=37682741-c357-427a-a579-ef6c00b6986a&currentURL=https%3A%2F%2Fmts-link.ru%2Fapplication%2F&referrerURL='
