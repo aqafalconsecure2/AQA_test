@@ -37,6 +37,8 @@ url = 'https://webdav.yandex.ru/share/dist/YTelemostSetup.msi'
 YAMESS_INSTALLER_PATH = r"C:\YaTelemost.msi"
 YAMESS_EXE_PATH = r'C:\Program Files\Yandex\YandexTelemost\YandexTelemost.exe'
 YAMESS_VERSION_FILE = r'C:\yatelemost_version.txt'
+# Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
+YAMESS_INSTALL_ERROR_FILE = r'C:\yatelemost_install_error.txt'
 YAMESS_PROCESS = "YandexTelemost.exe"
 destination = YAMESS_INSTALLER_PATH
 name_mess = 'YandexTelemost'
@@ -209,13 +211,26 @@ def close_app_by_name(process_name):
         logging.info("Процесс %s не найден.", process_name)
 
 
+def write_install_error(reason):
+    """Фиксирует ошибку установки в файле, чтобы Jenkins показал её в письме."""
+    try:
+        Path(YAMESS_INSTALL_ERROR_FILE).write_text(str(reason), encoding="utf-8")
+    except Exception:
+        logging.exception("Не удалось записать файл с ошибкой установки")
+
+
+def clear_install_error():
+    """Убирает файл с ошибкой от прошлого прогона."""
+    try:
+        Path(YAMESS_INSTALL_ERROR_FILE).unlink(missing_ok=True)
+    except Exception:
+        logging.exception("Не удалось удалить файл с ошибкой установки")
+
+
 # ===================== FIXTURES =====================
 
-@pytest.fixture(scope="module")
-def yamess_installed():
-    """Скачивание, установка, проверка exe, сохранение версии."""
-    ReportFolder("C:/Reports/Desktop_mess/YandexTelemost").create_folder()
-
+def install_yamess():
+    """Скачивание, установка, проверка exe, сохранение версии (при ошибке бросает исключение)."""
     with screenshot_on_failure("yamess_install"):
         if not DownloaderInstl(url, destination).attempt_download():
             pytest.fail("Загрузка не удалась")
@@ -229,6 +244,36 @@ def yamess_installed():
         time.sleep(3)
 
         FileVersionManager(YAMESS_EXE_PATH, YAMESS_VERSION_FILE).process_version()
+
+
+@pytest.fixture(scope="module")
+def yamess_installed():
+    """Установка Яндекс Телемоста.
+
+    Если установка не удалась, но приложение уже стоит на машине, тесты идут дальше на нём,
+    а причина ошибки записывается в файл (Jenkins покажет её в письме).
+    Если приложения нет вообще, тестировать нечего: падаем с понятной причиной.
+    """
+    ReportFolder("C:/Reports/Desktop_mess/YandexTelemost").create_folder()
+    clear_install_error()
+
+    try:
+        install_yamess()
+    except (Exception, pytest.fail.Exception) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logging.error("Установка %s не удалась: %s", name_mess, reason)
+        write_install_error(reason)
+
+        if not os.path.exists(YAMESS_EXE_PATH):
+            pytest.fail(
+                f"Установка {name_mess} не удалась, и установленного приложения нет: {reason}"
+            )
+
+        logging.warning("Продолжаем тесты на ранее установленном %s", name_mess)
+        try:
+            FileVersionManager(YAMESS_EXE_PATH, YAMESS_VERSION_FILE).process_version()
+        except Exception:
+            logging.exception("Не удалось обновить файл версии")
 
     return YAMESS_EXE_PATH
 

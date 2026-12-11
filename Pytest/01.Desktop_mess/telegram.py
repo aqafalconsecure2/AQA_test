@@ -37,6 +37,8 @@ url = 'https://telegram.org/dl/desktop/win'
 TELEGRAM_INSTALLER_PATH = r"C:\Telegram.exe"
 TELEGRAM_EXE_PATH = r'C:\Users\user01\AppData\Roaming\Telegram Desktop\Telegram.exe'
 TELEGRAM_VERSION_FILE = r'C:\telegram_version.txt'
+# Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
+TELEGRAM_INSTALL_ERROR_FILE = r'C:\telegram_install_error.txt'
 destination = TELEGRAM_INSTALLER_PATH
 name_mess = 'Telegram_desk'
 install_args = ["/VERYSILENT"]
@@ -219,13 +221,26 @@ def close_app_by_name(process_name):
         logging.info("Процесс %s не найден.", process_name)
 
 
+def write_install_error(reason):
+    """Фиксирует ошибку установки в файле, чтобы Jenkins показал её в письме."""
+    try:
+        Path(TELEGRAM_INSTALL_ERROR_FILE).write_text(str(reason), encoding="utf-8")
+    except Exception:
+        logging.exception("Не удалось записать файл с ошибкой установки")
+
+
+def clear_install_error():
+    """Убирает файл с ошибкой от прошлого прогона."""
+    try:
+        Path(TELEGRAM_INSTALL_ERROR_FILE).unlink(missing_ok=True)
+    except Exception:
+        logging.exception("Не удалось удалить файл с ошибкой установки")
+
+
 # ===================== FIXTURES =====================
 
-@pytest.fixture(scope="module")
-def telegram_installed():
-    """Скачивание, установка, проверка exe, сохранение версии."""
-    ReportFolder("C:/Reports/Desktop_mess/Telegram").create_folder()
-
+def install_telegram():
+    """Скачивание, установка, проверка exe, сохранение версии (при ошибке бросает исключение)."""
     with screenshot_on_failure("telegram_install"):
         if not DownloaderInstl(url, destination).attempt_download():
             pytest.fail("Загрузка не удалась")
@@ -249,6 +264,36 @@ def telegram_installed():
             )
 
         FileVersionManager(TELEGRAM_EXE_PATH, TELEGRAM_VERSION_FILE).process_version()
+
+
+@pytest.fixture(scope="module")
+def telegram_installed():
+    """Установка Telegram.
+
+    Если установка не удалась, но приложение уже стоит на машине, тесты идут дальше на нём,
+    а причина ошибки записывается в файл (Jenkins покажет её в письме).
+    Если приложения нет вообще, тестировать нечего: падаем с понятной причиной.
+    """
+    ReportFolder("C:/Reports/Desktop_mess/Telegram").create_folder()
+    clear_install_error()
+
+    try:
+        install_telegram()
+    except (Exception, pytest.fail.Exception) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logging.error("Установка %s не удалась: %s", name_mess, reason)
+        write_install_error(reason)
+
+        if not os.path.exists(TELEGRAM_EXE_PATH):
+            pytest.fail(
+                f"Установка {name_mess} не удалась, и установленного приложения нет: {reason}"
+            )
+
+        logging.warning("Продолжаем тесты на ранее установленном %s", name_mess)
+        try:
+            FileVersionManager(TELEGRAM_EXE_PATH, TELEGRAM_VERSION_FILE).process_version()
+        except Exception:
+            logging.exception("Не удалось обновить файл версии")
 
     return TELEGRAM_EXE_PATH
 

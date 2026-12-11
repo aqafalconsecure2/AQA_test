@@ -37,6 +37,8 @@ DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 WHATSAPP_VERSION_FILE = r'C:\whatsapp_version.txt'
+# Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
+WHATSAPP_INSTALL_ERROR_FILE = r'C:\whatsapp_install_error.txt'
 WHATSAPP_PROCESS = "WhatsApp.Root.exe"
 CONTACT = "+375 29 827-83-41"
 name_mess = 'Whatsapp_desk'
@@ -132,6 +134,41 @@ def find_whatsapp_aumid():
 
     logging.warning("Используем запасной AUMID: %s", WHATSAPP_AUMID_FALLBACK)
     return WHATSAPP_AUMID_FALLBACK
+
+
+def whatsapp_in_start_menu():
+    """True, если Store-приложение WhatsApp зарегистрировано в системе (есть в Get-StartApps).
+
+    В отличие от find_whatsapp_aumid() не подставляет запасное значение, поэтому
+    годится для проверки «приложение действительно установлено».
+    """
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-StartApps | Where-Object { $_.Name -like '*WhatsApp*' } "
+             "| Select-Object -ExpandProperty AppID"],
+            capture_output=True, text=True, timeout=60,
+        )
+        return any(line.strip() for line in result.stdout.splitlines())
+    except Exception:
+        logging.exception("Не удалось проверить наличие WhatsApp через Get-StartApps")
+        return False
+
+
+def write_install_error(reason):
+    """Фиксирует ошибку установки в файле, чтобы Jenkins показал её в письме."""
+    try:
+        Path(WHATSAPP_INSTALL_ERROR_FILE).write_text(str(reason), encoding="utf-8")
+    except Exception:
+        logging.exception("Не удалось записать файл с ошибкой установки")
+
+
+def clear_install_error():
+    """Убирает файл с ошибкой от прошлого прогона."""
+    try:
+        Path(WHATSAPP_INSTALL_ERROR_FILE).unlink(missing_ok=True)
+    except Exception:
+        logging.exception("Не удалось удалить файл с ошибкой установки")
 
 
 def paste_text(text):
@@ -287,11 +324,11 @@ def close_app_until_gone(process_name, attempts=5, settle=5):
 
 # ===================== FIXTURES =====================
 
-@pytest.fixture(scope="module")
-def whatsapp_installed():
-    """Установка/обновление через winget (WhatsAppUpdater), сохранение версии, если доступен exe."""
-    ReportFolder("C:/Reports/Desktop_mess/WhatsApp").create_folder()
+def install_whatsapp():
+    """Установка/обновление через winget (WhatsAppUpdater), сохранение версии, если доступен exe.
 
+    При ошибке бросает исключение.
+    """
     with screenshot_on_failure("whatsapp_install"):
         logging.info("=== Установка/обновление %s через winget ===", name_mess)
         try:
@@ -316,6 +353,40 @@ def whatsapp_installed():
             )
 
     return exe_path
+
+
+@pytest.fixture(scope="module")
+def whatsapp_installed():
+    """Установка/обновление WhatsApp.
+
+    Если установка не удалась, но WhatsApp уже есть в системе, тесты идут дальше на нём,
+    а причина ошибки записывается в файл (Jenkins покажет её в письме).
+    Если приложения нет вообще, тестировать нечего: падаем с понятной причиной.
+    """
+    ReportFolder("C:/Reports/Desktop_mess/WhatsApp").create_folder()
+    clear_install_error()
+
+    try:
+        return install_whatsapp()
+    except (Exception, pytest.fail.Exception) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logging.error("Установка %s не удалась: %s", name_mess, reason)
+        write_install_error(reason)
+
+        exe_path = find_whatsapp_exe_windowsapps()
+        if not exe_path and not whatsapp_in_start_menu():
+            pytest.fail(
+                f"Установка {name_mess} не удалась, и установленного приложения нет: {reason}"
+            )
+
+        logging.warning("Продолжаем тесты на ранее установленном %s", name_mess)
+        if exe_path:
+            try:
+                FileVersionManager(exe_path, WHATSAPP_VERSION_FILE).process_version()
+            except Exception:
+                logging.exception("Не удалось обновить файл версии")
+        # exe может быть None: приложение всё равно запустится через shell:AppsFolder
+        return exe_path
 
 
 @pytest.fixture(scope="module")
