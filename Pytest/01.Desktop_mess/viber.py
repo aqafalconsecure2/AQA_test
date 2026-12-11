@@ -263,6 +263,8 @@ def install_viber():
         installer = AppInstaller(
             installer_path=VIBER_INSTALLER_PATH,
             install_args=install_args,
+            success_codes=(0, 3010, 100),
+            wait_idle=True,
         )
         if not installer.install(timeout=300):
             pytest.fail(f"Установка {name_mess} завершилась с ошибкой")
