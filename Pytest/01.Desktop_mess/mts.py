@@ -40,6 +40,8 @@ MTS_EXE_PATH = r"C:\Users\user01\AppData\Local\Programs\desktop\МТС Линк.
 MTS_PROCESS = "МТС Линк.exe"
 DIALOG_URL = "https://my.mts-link.ru/chats/dialog/1f138b6a-339f-64a9-af90-346a718c81d5"
 MTS_VERSION_FILE = r'C:\mts_version.txt'
+# Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
+MTS_INSTALL_ERROR_FILE = r'C:\mts_install_error.txt'
 destination = MTS_INSTALLER_PATH
 name_mess = 'Mts_desk'
 install_args = ["/S"]
@@ -248,13 +250,26 @@ def close_app_until_gone(process_name, attempts=5, settle=5):
     subprocess.run(["taskkill", "/F", "/T", "/IM", process_name], capture_output=True)
 
 
+def write_install_error(reason):
+    """Фиксирует ошибку установки в файле, чтобы Jenkins показал её в письме."""
+    try:
+        Path(MTS_INSTALL_ERROR_FILE).write_text(str(reason), encoding="utf-8")
+    except Exception:
+        logging.exception("Не удалось записать файл с ошибкой установки")
+
+
+def clear_install_error():
+    """Убирает файл с ошибкой от прошлого прогона."""
+    try:
+        Path(MTS_INSTALL_ERROR_FILE).unlink(missing_ok=True)
+    except Exception:
+        logging.exception("Не удалось удалить файл с ошибкой установки")
+
+
 # ===================== FIXTURES =====================
 
-@pytest.fixture(scope="module")
-def mts_installed():
-    """Скачивание, установка, проверка exe, сохранение версии."""
-    ReportFolder("C:/Reports/Desktop_mess/Mts").create_folder()
-
+def install_mts():
+    """Скачивание, установка, проверка exe, сохранение версии (при ошибке бросает исключение)."""
     with screenshot_on_failure("mts_install"):
         if not DownloaderInstl(url, destination).attempt_download():
             pytest.fail("Загрузка не удалась")
@@ -280,6 +295,36 @@ def mts_installed():
         time.sleep(3)
 
         FileVersionManager(MTS_EXE_PATH, MTS_VERSION_FILE).process_version()
+
+
+@pytest.fixture(scope="module")
+def mts_installed():
+    """Установка МТС Линк.
+
+    Если установка не удалась, но приложение уже стоит на машине, тесты идут дальше на нём,
+    а причина ошибки записывается в файл (Jenkins покажет её в письме).
+    Если приложения нет вообще, тестировать нечего: падаем с понятной причиной.
+    """
+    ReportFolder("C:/Reports/Desktop_mess/Mts").create_folder()
+    clear_install_error()
+
+    try:
+        install_mts()
+    except (Exception, pytest.fail.Exception) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logging.error("Установка %s не удалась: %s", name_mess, reason)
+        write_install_error(reason)
+
+        if not os.path.exists(MTS_EXE_PATH):
+            pytest.fail(
+                f"Установка {name_mess} не удалась, и установленного приложения нет: {reason}"
+            )
+
+        logging.warning("Продолжаем тесты на ранее установленном %s", name_mess)
+        try:
+            FileVersionManager(MTS_EXE_PATH, MTS_VERSION_FILE).process_version()
+        except Exception:
+            logging.exception("Не удалось обновить файл версии")
 
     return MTS_EXE_PATH
 

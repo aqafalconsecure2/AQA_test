@@ -39,6 +39,8 @@ VIBER_INSTALLER_PATH = r"C:\Viber.exe"
 VIBER_EXE_PATH = r'C:\Users\user01\AppData\Local\Viber\Viber.exe'
 VIBER_PROCESS = "Viber.exe"
 VIBER_VERSION_FILE = r'C:\viber_version.txt'
+# Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
+VIBER_INSTALL_ERROR_FILE = r'C:\viber_install_error.txt'
 VIBER_CHAT_URL = "viber://chat?number=%2B375298278341"
 destination = VIBER_INSTALLER_PATH
 name_mess = 'Viber'
@@ -229,13 +231,26 @@ def close_app_until_gone(process_name, attempts=5, settle=5):
     subprocess.run(["taskkill", "/F", "/T", "/IM", process_name], capture_output=True)
 
 
+def write_install_error(reason):
+    """Фиксирует ошибку установки в файле, чтобы Jenkins показал её в письме."""
+    try:
+        Path(VIBER_INSTALL_ERROR_FILE).write_text(str(reason), encoding="utf-8")
+    except Exception:
+        logging.exception("Не удалось записать файл с ошибкой установки")
+
+
+def clear_install_error():
+    """Убирает файл с ошибкой от прошлого прогона."""
+    try:
+        Path(VIBER_INSTALL_ERROR_FILE).unlink(missing_ok=True)
+    except Exception:
+        logging.exception("Не удалось удалить файл с ошибкой установки")
+
+
 # ===================== FIXTURES =====================
 
-@pytest.fixture(scope="module")
-def viber_installed():
-    """Скачивание, установка, проверка exe, сохранение версии."""
-    ReportFolder("C:/Reports/Desktop_mess/Viber").create_folder()
-
+def install_viber():
+    """Скачивание, установка, проверка exe, сохранение версии (при ошибке бросает исключение)."""
     with screenshot_on_failure("viber_install"):
         if not DownloaderInstl(url, destination).attempt_download():
             pytest.fail("Загрузка не удалась")
@@ -261,6 +276,36 @@ def viber_installed():
         time.sleep(5)
 
         FileVersionManager(VIBER_EXE_PATH, VIBER_VERSION_FILE).process_version()
+
+
+@pytest.fixture(scope="module")
+def viber_installed():
+    """Установка Viber.
+
+    Если установка не удалась, но Viber уже стоит на машине, тесты идут дальше на нём,
+    а причина ошибки записывается в файл (Jenkins покажет её в письме).
+    Если приложения нет вообще, тестировать нечего: падаем с понятной причиной.
+    """
+    ReportFolder("C:/Reports/Desktop_mess/Viber").create_folder()
+    clear_install_error()
+
+    try:
+        install_viber()
+    except (Exception, pytest.fail.Exception) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logging.error("Установка %s не удалась: %s", name_mess, reason)
+        write_install_error(reason)
+
+        if not os.path.exists(VIBER_EXE_PATH):
+            pytest.fail(
+                f"Установка {name_mess} не удалась, и установленного приложения нет: {reason}"
+            )
+
+        logging.warning("Продолжаем тесты на ранее установленном %s", name_mess)
+        try:
+            FileVersionManager(VIBER_EXE_PATH, VIBER_VERSION_FILE).process_version()
+        except Exception:
+            logging.exception("Не удалось обновить файл версии")
 
     return VIBER_EXE_PATH
 

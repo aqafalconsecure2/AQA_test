@@ -40,6 +40,8 @@ DISCORD_BASE = r"C:\Users\user01\AppData\Local\Discord"
 DISCORD_PROCESS = "Discord.exe"
 DISCORD_CHAT_URL = "discord://-/channels/@me/1572961920745603102"
 DISCORD_VERSION_FILE = r'C:\discord_version.txt'
+# Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
+DISCORD_INSTALL_ERROR_FILE = r'C:\discord_install_error.txt'
 destination = DISCORD_INSTALLER_PATH
 name_mess = 'Discord_desk'
 install_args = ["/-s"]
@@ -249,13 +251,26 @@ def close_app_until_gone(process_name, attempts=5, settle=5):
     subprocess.run(["taskkill", "/F", "/T", "/IM", process_name], capture_output=True)
 
 
+def write_install_error(reason):
+    """Фиксирует ошибку установки в файле, чтобы Jenkins показал её в письме."""
+    try:
+        Path(DISCORD_INSTALL_ERROR_FILE).write_text(str(reason), encoding="utf-8")
+    except Exception:
+        logging.exception("Не удалось записать файл с ошибкой установки")
+
+
+def clear_install_error():
+    """Убирает файл с ошибкой от прошлого прогона."""
+    try:
+        Path(DISCORD_INSTALL_ERROR_FILE).unlink(missing_ok=True)
+    except Exception:
+        logging.exception("Не удалось удалить файл с ошибкой установки")
+
+
 # ===================== FIXTURES =====================
 
-@pytest.fixture(scope="module")
-def discord_installed():
-    """Скачивание, установка, поиск exe, сохранение версии."""
-    ReportFolder("C:/Reports/Desktop_mess/Discord").create_folder()
-
+def install_discord():
+    """Скачивание, установка, поиск exe, сохранение версии (при ошибке бросает исключение)."""
     with screenshot_on_failure("discord_install"):
         if not DownloaderInstl(url, destination).attempt_download():
             pytest.fail("Загрузка не удалась")
@@ -283,6 +298,38 @@ def discord_installed():
         FileVersionManager(exe_path, DISCORD_VERSION_FILE).process_version()
 
     return exe_path
+
+
+@pytest.fixture(scope="module")
+def discord_installed():
+    """Установка Discord.
+
+    Если установка не удалась, но Discord уже стоит на машине, тесты идут дальше на нём,
+    а причина ошибки записывается в файл (Jenkins покажет её в письме).
+    Если приложения нет вообще, тестировать нечего: падаем с понятной причиной.
+    """
+    ReportFolder("C:/Reports/Desktop_mess/Discord").create_folder()
+    clear_install_error()
+
+    try:
+        return install_discord()
+    except (Exception, pytest.fail.Exception) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logging.error("Установка %s не удалась: %s", name_mess, reason)
+        write_install_error(reason)
+
+        exe_path = find_discord_exe()
+        if not exe_path:
+            pytest.fail(
+                f"Установка {name_mess} не удалась, и установленного приложения нет: {reason}"
+            )
+
+        logging.warning("Продолжаем тесты на ранее установленном %s: %s", name_mess, exe_path)
+        try:
+            FileVersionManager(exe_path, DISCORD_VERSION_FILE).process_version()
+        except Exception:
+            logging.exception("Не удалось обновить файл версии")
+        return exe_path
 
 
 @pytest.fixture(scope="module")
