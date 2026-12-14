@@ -135,7 +135,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(1)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -315,7 +315,7 @@ def max_chat(max_installed):
             logging.info("Открываем чат: %s", MAX_CHAT_URL)
             time.sleep(1)
             os.startfile(MAX_CHAT_URL)
-            time.sleep(10)
+            time.sleep(15)
 
             app.wait_process(timeout=30)
             app.wait_ready(timeout=60)

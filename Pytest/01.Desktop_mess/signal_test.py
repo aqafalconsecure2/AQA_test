@@ -235,7 +235,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(1)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -429,6 +429,7 @@ def signal_chat(signal_app):
     with screenshot_on_failure("signal_open_chat"):
         signal_app.focus()
         open_chat(CONTACT_NAME)
+        time.sleep(3)
     return signal_app
 
 

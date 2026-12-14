@@ -144,7 +144,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey("ctrl", "v")
-    time.sleep(2)
+    time.sleep(5)
     pyautogui.press("enter")
 
     logging.info("Файл отправлен: %s", file_path)
@@ -319,6 +319,7 @@ def chat_opened(telegram_app):
     with screenshot_on_failure("telegram_open_chat"):
         telegram_app.focus()
         open_chat(CHAT_NAME)
+        time.sleep(3)
     return telegram_app
 
 

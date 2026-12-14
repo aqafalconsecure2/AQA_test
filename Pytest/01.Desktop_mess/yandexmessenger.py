@@ -134,7 +134,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(1)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -289,6 +289,7 @@ def yamess_chat(yamess_installed):
             client.connect()
             client.open_chat(CHAT_NAME)
             client.close()
+            time.sleep(3)
         yield client
     finally:
         try:

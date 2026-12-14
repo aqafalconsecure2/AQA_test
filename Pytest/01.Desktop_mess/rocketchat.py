@@ -358,7 +358,7 @@ def rocketchat_chat(rocketchat_installed):
             logging.info("Открываем чат: %s", ROCKETCHAT_CHAT_URL)
             time.sleep(1)
             os.startfile(ROCKETCHAT_CHAT_URL)
-            time.sleep(10)
+            time.sleep(15)
 
             app.wait_process(timeout=30)
             app.wait_ready(timeout=60)
@@ -401,7 +401,7 @@ def test_send_file(rocketchat_chat):
         paste_text(file_path)
         time.sleep(2)        
         pyautogui.press('enter')
-        time.sleep(2)
+        time.sleep(5)
         pyautogui.press('enter')
         time.sleep(2)
 

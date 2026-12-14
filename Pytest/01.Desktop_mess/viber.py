@@ -135,7 +135,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(2)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -335,7 +335,7 @@ def viber_chat(viber_app):
         logging.info("Открываем чат: %s", VIBER_CHAT_URL)
         time.sleep(1)
         os.startfile(VIBER_CHAT_URL)
-        time.sleep(4)
+        time.sleep(10)
 
         # Окно могло обновиться после открытия ссылки: находим заново и выводим на передний план
         viber_app.wait_ready(timeout=30)

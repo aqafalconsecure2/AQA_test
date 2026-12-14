@@ -391,8 +391,9 @@ def teams_chat(teams_app):
     """Открывает нужный чат один раз для всех тестов модуля."""
     with screenshot_on_failure("teams_open_chat"):
         teams_app.focus()
-        time.sleep(5)
+        time.sleep(1)
         open_chat(CONTACT_NAME)
+        time.sleep(3)
     return teams_app
 
 
@@ -430,7 +431,7 @@ def test_send_file(teams_chat):
         paste_text(file_path)
         time.sleep(1)
         pyautogui.press('enter')   # закрывает диалог выбора файла
-        time.sleep(3)
+        time.sleep(5)
         pyautogui.press('enter')   # подтверждение отправки в Teams
         time.sleep(3)
 

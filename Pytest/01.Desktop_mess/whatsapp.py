@@ -226,7 +226,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(3)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -418,8 +418,9 @@ def whatsapp_chat(whatsapp_app):
     """Открывает нужный чат один раз для всех тестов модуля."""
     with screenshot_on_failure("whatsapp_open_chat"):
         whatsapp_app.focus()
-        time.sleep(10)
+        time.sleep(1)
         open_chat(CONTACT)
+        time.sleep(3)
     return whatsapp_app
 
 

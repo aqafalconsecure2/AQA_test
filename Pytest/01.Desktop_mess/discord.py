@@ -156,7 +156,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(1)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -355,7 +355,7 @@ def discord_chat(discord_app):
         logging.info("Открываем чат: %s", DISCORD_CHAT_URL)
         time.sleep(1)
         os.startfile(DISCORD_CHAT_URL)
-        time.sleep(10)
+        time.sleep(15)
 
         # Окно могло обновиться после открытия ссылки: находим заново и выводим на передний план
         discord_app.wait_ready(timeout=30)

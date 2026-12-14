@@ -135,7 +135,7 @@ def send_file(file_path):
 
     time.sleep(1)
     pyautogui.hotkey('ctrl', 'v')
-    time.sleep(1)
+    time.sleep(5)
     pyautogui.press('enter')
 
     logging.info("Файл отправлен: %s", file_path)
@@ -340,7 +340,7 @@ def mts_dialog(mts_installed):
             client.connect()
             client.open_dialog(DIALOG_URL)
             client.stop()
-            time.sleep(5)
+            time.sleep(10)
         yield client
     finally:
         try:
