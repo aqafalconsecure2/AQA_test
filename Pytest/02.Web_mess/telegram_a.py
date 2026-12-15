@@ -1,54 +1,113 @@
+import base64
 import logging
+import mimetypes
 import os
+import random
 import time
-import sys
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
 import pyautogui
-import traceback
-
+import pytest
 from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.common.keys import Keys
-from webdriver_manager.chrome import ChromeDriverManager
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.webdriver.support.ui import WebDriverWait
 
-
-from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import QMimeData, QUrl
-
-from Messages import Messages
 from DatabaseReporter import DatabaseReporter
 from ReportFolder import ReportFolder
 
 
 # ===================== НАСТРОЙКИ =====================
 
-# Переменные БД (через ENV безопаснее)
-DB_HOST = os.getenv("DB_HOST", "10.10.11.111")
+DB_HOST = os.getenv("DB_HOST", "192.168.6.152")
 DB_PORT = os.getenv("DB_PORT", "5432")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASS = os.getenv("DB_PASS", "")
-DB_NAME = os.getenv("DB_NAME", "test0502")
+DB_USER = os.getenv("DB_USER", "test")
+DB_PASS = os.getenv("DB_PASS", "123")
+DB_NAME = os.getenv("DB_NAME", "test_qa")
+
+DB_CHECK_TIMEOUT = 10
+DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
+TELEGRAM_WEB_URL = "https://web.telegram.org/a/#807168766"
+CHAT_ALT = "Олег"                          # alt аватарки нужного чата в списке чатов
+MESSAGE_INPUT_ID = "editable-message-text"  # поле ввода сообщения
+name_mess = 'Web_telegram_a'
 
-#file = "C:\files\Telegramweba.pdf"
-#FILE_TO_SEND2 = r"C:\files\file2.pdf"
-#FILE_TO_SEND3 = r"C:\files\file3.pdf"
-name_mess = 'Telegram_a'
+# Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
+message = f"This is test {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
+
+FILES_DIR = r"C:\files\Web_mess"
+
+# Скриншоты кладём в workspace Jenkins (если задан), чтобы их можно было заархивировать
+_workspace = os.getenv("WORKSPACE")
+SCREENSHOT_DIR = (
+    os.path.join(_workspace, "reports", "screens")
+    if _workspace
+    else r"C:\Reports\Web_mess\screens"
+)
+
+# JS: создаёт File из base64 и отправляет в поле ввода синтетическое событие paste.
+# Telegram Web слушает именно paste, поэтому буфер ОС и фокус окна не нужны.
+PASTE_FILE_JS = """
+const target = arguments[0];
+const b64 = arguments[1];
+const name = arguments[2];
+const mime = arguments[3];
+
+const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+const file = new File([bytes], name, {type: mime, lastModified: Date.now()});
+
+const dt = new DataTransfer();
+dt.items.add(file);
+
+target.focus();
+target.dispatchEvent(new ClipboardEvent('paste', {
+    clipboardData: dt,
+    bubbles: true,
+    cancelable: true
+}));
+"""
+
+# Возможные селекторы кнопки отправки в окне предпросмотра вложения
+SEND_BUTTON_SELECTORS = (
+    ".Modal button.confirm",
+    ".Modal .modal-header button.primary",
+    ".Modal button.primary",
+)
 
 
 # ===================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====================
-def create_test_file(
-    folder: str,
-    prefix: str = "TestFile",
-    extension: str = ".txt",
-    size_bytes: int = 1024
-):
+
+def save_screenshot(label):
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        path = os.path.join(SCREENSHOT_DIR, f"{label}_{datetime.now():%H%M%S}.png")
+        pyautogui.screenshot(path)
+        logging.info("Скриншот сохранён: %s", path)
+    except Exception:
+        logging.exception("Не удалось сохранить скриншот")
+
+
+@contextmanager
+def screenshot_on_failure(label):
+    """Делает скриншот при любом падении внутри блока (в т.ч. pytest.fail)."""
+    try:
+        yield
+    except BaseException:
+        save_screenshot(label)
+        raise
+
+
+def create_test_file(folder, prefix="TestFile", extension=".txt", size_bytes=1024):
     Path(folder).mkdir(parents=True, exist_ok=True)
 
     filename = (
@@ -58,150 +117,214 @@ def create_test_file(
         f"{extension}"
     )
 
-    file_path = Path(folder) / filename
-
-    with file_path.open("wb") as f:
+    with (Path(folder) / filename).open("wb") as f:
         f.write(os.urandom(size_bytes))
 
     return filename
 
-def open_telegram(profile_path: str, profile_name: str = "Default", url: str = "https://web.telegram.org/a/", timeout: int = 15):
-    
+
+def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_INTERVAL):
+    """Повторяет check() до первого True; по таймауту бросает AssertionError."""
+    deadline = time.monotonic() + timeout
+    attempt = 0
+
+    while True:
+        attempt += 1
+
+        if check():
+            logging.info("%s найдено в БД (попытка %d)", what, attempt)
+            return
+
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"{what} не найдено в БД за {timeout} с ({attempt} попыток)"
+            )
+
+        logging.info("%s ещё не в БД, повтор через %d с (попытка %d)", what, interval, attempt)
+        time.sleep(interval)
+
+
+def check_database(message=None, file_name=None) -> bool:
+    if message is None and file_name is None:
+        raise ValueError("Необходимо передать message или file_name")
+
+    db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
     try:
-        logging.info("Запуск браузера")
-
-        options = Options()
-        options.add_argument(f"user-data-dir={profile_path}")
-        options.add_argument(f"--profile-directory={profile_name}")
-        options.add_argument("--start-maximized")
-        options.add_argument("--disable-blink-features=AutomationControlled")
-
-        driver = webdriver.Chrome(options=options)
-        wait = WebDriverWait(driver, timeout)
-
-        logging.info(f"Открываем {name_mess} Web")
-        driver.get(url)
-
-        driver.implicitly_wait(5)
-
-        logging.info(f"{name_mess} успешно открыт")
-
-
-        for attempt in range(5):
-            try:
-                chat = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, '[alt="Олег"]'))
-                )
-                chat.click()
-                logging.info("Чат открыт")
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-        else:
-            raise Exception("Не удалось кликнуть по чату")        
-
-        
-        for attempt in range(5):
-            try:
-                chat.click()
-                logging.info("Чат открыт")
-
-                place = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable(
-                        (By.ID, "editable-message-text")
-                    )
-                )
-
-                place.send_keys(f"Test message {name_mess}")
-                logging.info("Сообщение введено")
-
-                place.send_keys(Keys.ENTER)
-                logging.info("Сообщение отправлено")
-
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-
-
-        files1 = driver.find_element(By.CSS_SELECTOR, ".icon.icon-attach")
-        files1.click()
-        files2 = driver.find_element(By.CSS_SELECTOR, "#attach-menu-controls > div > div:nth-child(2)")
-        files2.click()
-        time.sleep(1)
-        file_name = create_test_file(
-                    folder=r"C:\files\Web_mess",
-                    prefix="Telegram_a",
-                    extension=".pdf",
-                    size_bytes= 1 * 162 * 190
-                )
-        pyautogui.write(f'C:\\files\\Web_mess\\{file_name}')
-        time.sleep(1)
-        pyautogui.press('enter')
-        time.sleep(2)        
-        logging.info("Файл загружен")             
-        press_file = driver.find_element(By.CSS_SELECTOR, '[class="icon icon-new-send Xm7vhWAh"]')
-        press_file.click()
-        time.sleep(2)
-
-        return driver, wait, file_name
-
-    except Exception as e:
-        logging.error(f"Ошибка при запуске {name_mess}")
-        logging.error(traceback.format_exc())
-        raise
-
-def check_database(filename):
-    try:
-        db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
         db.connect()
 
-        # Проверка сообщений
-        messages = db.fetch_messages(
-            'SELECT conv_message_body FROM conv_messages LIMIT 500;'
-        )
+        if message is not None:
+            rows = db.fetch_messages(
+                "SELECT conv_message_body FROM conv_messages "
+                "WHERE conv_message_body LIKE %s LIMIT 300;",
+                (f"%{message}%",),
+            )
+            if not db.message_exists(rows, message):
+                logging.info("Сообщения ещё нет в БД: %s", message)
+                return False
 
-        if db.message_exists(messages, f'Test message {name_mess}'):
-            logging.info('Сообщение найдено в БД')
-        else:
-            logging.warning('Сообщение не найдено в БД')
+        if file_name is not None:
+            rows = db.fetch_messages(
+                "SELECT conv_file_fname FROM conv_files "
+                "WHERE conv_file_fname = %s LIMIT 300;",
+                (file_name,),
+            )
+            if not db.message_exists(rows, file_name):
+                logging.info("Файла ещё нет в БД: %s", file_name)
+                return False
 
-        # Проверка файлов
-        files = db.fetch_messages(
-            "SELECT conv_file_fname FROM conv_files LIMIT 100;"
-        )
-
-        if db.message_exists(files, filename):
-            logging.info('Файл найден в БД')
-        else:
-            logging.warning('Файл не найден в БД')
-
+        return True
+    finally:
         db.close()
 
-    except Exception:
-        logging.exception("Ошибка при работе с БД")
 
-def main():
-    logging.info("=== Запуск автоматизации ===")
+# ---------- работа с браузером ----------
 
+def start_browser(profile_path, profile_name="Default"):
+    logging.info("Запуск браузера")
+
+    options = Options()
+    options.add_argument(f"user-data-dir={profile_path}")
+    options.add_argument(f"--profile-directory={profile_name}")
+    options.add_argument("--start-maximized")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+
+    return webdriver.Chrome(options=options)
+
+
+def click_with_retry(driver, locator, attempts=5, timeout=15):
+    """Кликает по элементу; если страница перерисовалась (stale), находит его заново."""
+    for attempt in range(1, attempts + 1):
+        try:
+            element = WebDriverWait(driver, timeout).until(
+                EC.element_to_be_clickable(locator)
+            )
+            element.click()
+            return element
+        except StaleElementReferenceException:
+            logging.warning("Элемент обновился в DOM, попытка %d/%d", attempt, attempts)
+
+    raise RuntimeError(f"Не удалось кликнуть по элементу {locator} за {attempts} попыток")
+
+
+def open_chat(driver, url=TELEGRAM_WEB_URL):
+    logging.info("Открываем %s Web", name_mess)
+    driver.get(url)
+    driver.implicitly_wait(5)
+
+    #click_with_retry(driver, (By.CSS_SELECTOR, f'[alt="{CHAT_ALT}"]'))
+    logging.info("Чат открыт")
+
+
+def message_input(driver, timeout=15):
+    return WebDriverWait(driver, timeout).until(
+        EC.element_to_be_clickable((By.ID, MESSAGE_INPUT_ID))
+    )
+
+
+def send_message(driver, text, attempts=5):
+    for attempt in range(1, attempts + 1):
+        try:
+            place = message_input(driver)
+            place.send_keys(text)
+            place.send_keys(Keys.ENTER)
+            logging.info("Сообщение отправлено")
+            return
+        except StaleElementReferenceException:
+            logging.warning("Поле ввода обновилось в DOM, попытка %d/%d", attempt, attempts)
+
+    raise RuntimeError(f"Не удалось отправить сообщение за {attempts} попыток")
+
+
+def confirm_attachment(driver, timeout=15):
+    """Ждёт окно предпросмотра вложения и подтверждает отправку."""
+    WebDriverWait(driver, timeout).until(
+        EC.visibility_of_element_located((By.CSS_SELECTOR, ".Modal"))
+    )
+    time.sleep(1)  # даём модалке дорисоваться
+
+    for selector in SEND_BUTTON_SELECTORS:
+        buttons = driver.find_elements(By.CSS_SELECTOR, selector)
+        if buttons and buttons[0].is_displayed():
+            buttons[0].click()
+            logging.info("Отправка подтверждена кнопкой: %s", selector)
+            break
+    else:
+        # Запасной вариант: Enter в окне предпросмотра
+        logging.info("Кнопка отправки не найдена, жмём Enter")
+        driver.switch_to.active_element.send_keys(Keys.ENTER)
+
+    # Окно предпросмотра должно закрыться
     try:
-         #0. Логирование
-        report = ReportFolder("C:/Reports/Web_mess/Telegram_a")
-        folder_path = report.create_folder()
+        WebDriverWait(driver, timeout).until(
+            EC.invisibility_of_element_located((By.CSS_SELECTOR, ".Modal"))
+        )
+    except TimeoutException:
+        logging.warning("Окно предпросмотра не закрылось за %d с", timeout)
 
-        driver, wait, file_name = open_telegram(profile_path)
 
-        time.sleep(3)        
-        #1.
-        check_database(file_name)
-    except Exception:
-        logging.exception("Критическая ошибка в процессе выполнения")
+def send_file(driver, file_path):
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
+
+    with open(file_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    mime = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+
+    place = message_input(driver)
+    place.click()
+    driver.execute_script(
+        PASTE_FILE_JS, place, b64, os.path.basename(file_path), mime
+    )
+    logging.info("Файл вставлен в чат событием paste: %s", file_path)
+
+    confirm_attachment(driver)
+    logging.info("Файл отправлен: %s", file_path)
+
+
+# ===================== FIXTURES =====================
+
+@pytest.fixture(scope="module")
+def telegram_web():
+    """Запускает Chrome с сохранённым профилем и открывает чат; закрывает браузер после тестов модуля."""
+    ReportFolder("C:/Reports/Web_mess/Telegram_a").create_folder()
+
+    driver = None
+    try:
+        with screenshot_on_failure("telegram_web_start"):
+            driver = start_browser(profile_path)
+            open_chat(driver)
+        yield driver
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                logging.exception("Не удалось корректно закрыть браузер")
+
+
+# ===================== ТЕСТЫ =====================
+
+def test_send_message(telegram_web):
+    with screenshot_on_failure("telegram_web_message"):
+        send_message(telegram_web, message)
+        time.sleep(3)
+        wait_for_db_record(lambda: check_database(message=message), "сообщение")
+
+
+def test_send_file(telegram_web):
+    file_name = create_test_file(
+        folder=FILES_DIR,
+        prefix="Web_telegram_a",
+        extension=".pdf",
+        size_bytes=1 * 660 * 426,
+    )
+    file_path = os.path.join(FILES_DIR, file_name)
+
+    with screenshot_on_failure("telegram_web_file"):
+        send_file(telegram_web, file_path)
+        time.sleep(3)
+        wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
 
 
 if __name__ == "__main__":
-    main()
+    pytest.main([__file__, "-v"])
