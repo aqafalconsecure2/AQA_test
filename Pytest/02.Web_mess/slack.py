@@ -34,8 +34,8 @@ DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
-SLACK_URL = "https://app.slack.com/client/T02HQ258AFJ/D02GTSL4B0W"
-CHAT_NAME = "Бобик Собакин"                  # имя собеседника в списке
+SLACK_URL = "https://app.slack.com/client/TFKAUHDLL/D02GXM6F2SH"
+CHAT_NAME = "Капитон Могучий"                  # имя собеседника в списке
 name_mess = "Web_slack"
 
 CHAT_XPATH = f"//span[text()='{CHAT_NAME}']"

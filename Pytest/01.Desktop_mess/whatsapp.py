@@ -418,7 +418,7 @@ def whatsapp_chat(whatsapp_app):
     """Открывает нужный чат один раз для всех тестов модуля."""
     with screenshot_on_failure("whatsapp_open_chat"):
         whatsapp_app.focus()
-        time.sleep(1)
+        time.sleep(10)
         open_chat(CONTACT)
         time.sleep(3)
     return whatsapp_app
