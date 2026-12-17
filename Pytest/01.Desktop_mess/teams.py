@@ -50,6 +50,7 @@ install_args = ["/-s"]
 _SCREENS = Path(__file__).resolve().parent / "screens"
 ATTACH_BUTTON_IMAGE = str(_SCREENS / "teams3.png")
 UPLOAD_MENU_IMAGE = str(_SCREENS / "teams4.png")
+SEND_FILE_BUTTON = str(_SCREENS / "teams5.png")
 
 # Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
 message = f"This is test {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
@@ -429,10 +430,16 @@ def test_send_file(teams_chat):
 
         # Диалог выбора файла: вставляем полный путь и подтверждаем
         paste_text(file_path)
-        time.sleep(5)
+        time.sleep(1.5)
         pyautogui.press('enter')   # закрывает диалог выбора файла
-        time.sleep(5)
-        pyautogui.press('enter')   # подтверждение отправки в Teams
+        time.sleep(2)
+        if not wait_and_click(SEND_FILE_BUTTON, timeout=15):
+            pytest.fail(f"Пункт загрузки файла не найден на экране ({SEND_FILE_BUTTON})")
+        time.sleep(1)
+        #teams_chat.focus()
+        #time.sleep(0.5)
+        #open_chat(CONTACT_NAME)
+        #pyautogui.press('enter')   # подтверждение отправки в Teams
         time.sleep(3)
 
         wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
