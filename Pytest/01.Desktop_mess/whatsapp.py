@@ -40,7 +40,7 @@ WHATSAPP_VERSION_FILE = r'C:\whatsapp_version.txt'
 # Сюда пишется причина, если установка не удалась (Jenkins читает файл и подсвечивает в письме)
 WHATSAPP_INSTALL_ERROR_FILE = r'C:\whatsapp_install_error.txt'
 WHATSAPP_PROCESS = "WhatsApp.Root.exe"
-CONTACT = "+375 29 827-83-41"
+CONTACT = "Олег Оболдуев"
 name_mess = 'Whatsapp_desk'
 
 # Идентификатор Store-приложения. Определяется на лету через Get-StartApps,
@@ -196,7 +196,7 @@ def open_chat(contact):
     logging.info("Открываем чат: %s", contact)
     time.sleep(2)
     pyautogui.hotkey('ctrl', 'f')
-    time.sleep(0.5)
+    time.sleep(1)
     paste_text(contact)
     time.sleep(1)
     pyautogui.press('enter')
@@ -418,11 +418,11 @@ def whatsapp_chat(whatsapp_app):
     """Открывает нужный чат один раз для всех тестов модуля."""
     with screenshot_on_failure("whatsapp_open_chat"):
         whatsapp_app.focus()
-        time.sleep(10)
+        time.sleep(5)
+        whatsapp_app.click_inside(0.65, 0.5)   # передаём клавиатурный фокус внутрь страницы
         open_chat(CONTACT)
         time.sleep(3)
     return whatsapp_app
-
 
 # ===================== ТЕСТЫ =====================
 

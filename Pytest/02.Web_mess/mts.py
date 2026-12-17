@@ -312,7 +312,7 @@ def send_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-    time.sleep(3)  # ждём, пока вложение прогрузится в поле отправки
+    time.sleep(4)  # ждём, пока вложение прогрузится в поле отправки
 
     buttons = [
         b for b in driver.find_elements(By.CSS_SELECTOR, SEND_BUTTON_SELECTOR)

@@ -429,7 +429,7 @@ def test_send_file(teams_chat):
 
         # Диалог выбора файла: вставляем полный путь и подтверждаем
         paste_text(file_path)
-        time.sleep(1)
+        time.sleep(5)
         pyautogui.press('enter')   # закрывает диалог выбора файла
         time.sleep(5)
         pyautogui.press('enter')   # подтверждение отправки в Teams

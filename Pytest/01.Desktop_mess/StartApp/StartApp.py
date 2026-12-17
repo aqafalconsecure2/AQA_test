@@ -5,6 +5,7 @@ import subprocess
 import time
 
 import psutil
+import pyautogui
 import win32api
 import win32con
 import win32gui
@@ -436,6 +437,32 @@ class StartApp:
         raise TimeoutError(
             f"Не удалось активировать окно {self.process_name} за {timeout} секунд"
         )
+
+    # ==================================================
+    # КЛИК ВНУТРИ ОКНА (передача клавиатурного фокуса)
+    # ==================================================
+
+    def click_inside(self, rel_x=0.5, rel_y=0.5):
+        """
+        Кликает внутри окна; координаты - доли ширины/высоты клиентской области.
+
+        Нужно приложениям на WebView2/Chromium: окно уже на переднем плане,
+        но клавиатурный фокус не передан внутрь страницы, поэтому горячие клавиши
+        (Ctrl+F и т.п.) не работают, пока не кликнуть внутри окна.
+        Кликать нужно в нейтральное место, где нет кнопок и ссылок.
+        """
+        if self.hwnd is None:
+            raise RuntimeError("Окно не найдено. Сначала вызовите wait_ready()")
+
+        _, _, right, bottom = win32gui.GetClientRect(self.hwnd)
+        x, y = win32gui.ClientToScreen(
+            self.hwnd, (int(right * rel_x), int(bottom * rel_y))
+        )
+
+        logging.info("Клик внутри окна %s: (%d, %d)", self.process_name, x, y)
+
+        pyautogui.click(x, y)
+        time.sleep(0.5)
 
     # ==================================================
     # ПОЛНЫЙ ЗАПУСК

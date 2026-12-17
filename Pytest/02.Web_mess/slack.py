@@ -11,7 +11,11 @@ from pathlib import Path
 import pyautogui
 import pytest
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    StaleElementReferenceException,
+)
+from selenium.webdriver import ActionChains
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -45,7 +49,14 @@ MESSAGE_INPUT_SELECTOR = '.ql-editor[contenteditable="true"]'
 FILE_INPUT_SELECTOR = 'input[type="file"]'
 # Кнопка «+» в поле ввода (из длинного списка классов исходника оставлен устойчивый)
 ATTACH_BUTTON_SELECTOR = "button.c-wysiwyg_container__button--shortcuts"
-FILE_MENU_XPATH = "//div[text()='Upload from your computer']"
+# Название пункта в меню «+» у Slack меняется («Upload from your computer» -> «Upload»),
+# поэтому перебираем варианты и берём первый видимый
+FILE_MENU_XPATHS = [
+    "//*[@role='menuitem'][normalize-space(.)='Upload from your computer']",
+    "//*[@role='menuitem'][normalize-space(.)='Upload']",
+    "//div[normalize-space(text())='Upload from your computer']",
+    "//div[normalize-space(text())='Upload']",
+]
 SEND_BUTTON_SELECTOR = '[data-qa="texty_send_button"]'
 
 # Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
@@ -206,6 +217,8 @@ def start_browser(profile_path, profile_name="Default"):
     options.add_argument(f"--profile-directory={profile_name}")
     options.add_argument("--start-maximized")
     options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_argument("--disable-notifications")       # без запроса разрешения на уведомления
+    options.add_argument("--hide-crash-restore-bubble")   # без окна Chrome «Restore pages?»
 
     return webdriver.Chrome(options=options)
 
@@ -223,6 +236,55 @@ def click_with_retry(driver, locator, attempts=5, timeout=15):
             logging.warning("Элемент обновился в DOM, попытка %d/%d", attempt, attempts)
 
     raise RuntimeError(f"Не удалось кликнуть по элементу {locator} за {attempts} попыток")
+
+
+def close_overlays(driver):
+    """Закрывает открытое меню/попап клавишей Esc.
+
+    У Slack под открытым меню лежит невидимая подложка на весь экран: пока меню открыто,
+    она перехватывает любые клики по странице (ElementClickInterceptedException).
+    """
+    try:
+        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        time.sleep(0.5)
+    except Exception:
+        logging.exception("Не удалось закрыть меню/попап")
+
+
+def focus_input(driver, element):
+    """Ставит фокус в поле ввода.
+
+    Если клик перехвачен (например, открыто меню «+»), закрывает оверлей
+    и фокусирует поле через JS.
+    """
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        logging.warning("Клик по полю ввода перехвачен, закрываем оверлей и фокусируем через JS")
+        close_overlays(driver)
+        driver.execute_script("arguments[0].focus();", element)
+
+
+def click_first_visible(driver, xpaths, timeout=10):
+    """Кликает по первому видимому элементу, подходящему под любой из XPath."""
+    union = " | ".join(f"({xp})" for xp in xpaths)   # один запрос вместо нескольких (неявное ожидание)
+
+    def _find(d):
+        for el in d.find_elements(By.XPATH, union):
+            if el.is_displayed():
+                return el
+        return False
+
+    element = WebDriverWait(driver, timeout).until(
+        _find, message=f"Пункт меню не найден ни по одному из XPath: {xpaths}"
+    )
+    label = element.text.strip()
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        driver.execute_script("arguments[0].click();", element)
+    logging.info("Нажат пункт меню: %s", label)
+    return element
 
 
 def open_chat(driver, url=SLACK_URL):
@@ -249,7 +311,7 @@ def send_message(driver, text, attempts=5):
     for attempt in range(1, attempts + 1):
         try:
             place = message_input(driver)
-            place.click()
+            focus_input(driver, place)
             place.send_keys(text)
             place.send_keys(Keys.ENTER)
             logging.info("Сообщение отправлено")
@@ -264,7 +326,7 @@ def capture_file_input(driver, timeout=10):
     """Включает перехват, открывает меню вложений и возвращает input[type=file], который создал сайт."""
     driver.execute_script(INTERCEPT_FILE_INPUT_JS)
     click_with_retry(driver, (By.CSS_SELECTOR, ATTACH_BUTTON_SELECTOR))
-    click_with_retry(driver, (By.XPATH, FILE_MENU_XPATH))
+    click_first_visible(driver, FILE_MENU_XPATHS)
     return WebDriverWait(driver, timeout).until(
         lambda d: d.execute_script("return window.__fileInput || null;")
     )
@@ -284,6 +346,8 @@ def attach_file(driver, file_path):
         return
     except Exception:
         logging.exception("Не удалось передать файл через перехваченный input")
+        # Меню «+» могло остаться открытым: закрываем, иначе его подложка перехватит клики
+        close_overlays(driver)
 
     logging.info(
         "В DOM сейчас input[type=file]: %d шт.",
@@ -295,7 +359,7 @@ def attach_file(driver, file_path):
     mime = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 
     place = message_input(driver)
-    place.click()
+    focus_input(driver, place)
     driver.execute_script(
         PASTE_FILE_JS, place, b64, os.path.basename(file_path), mime
     )
@@ -319,7 +383,7 @@ def send_file(driver, file_path):
     else:
         logging.info("Кнопка отправки не найдена, жмём Enter")
         place = message_input(driver)
-        place.click()
+        focus_input(driver, place)
         place.send_keys(Keys.ENTER)
 
     logging.info("Файл отправлен: %s", file_path)
