@@ -11,7 +11,11 @@ from pathlib import Path
 import pyautogui
 import pytest
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    StaleElementReferenceException,
+)
+from selenium.webdriver import ActionChains
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -54,6 +58,27 @@ ATTACH_BUTTON_SELECTOR = '[aria-label="Send files"]'
 # Если у вас появляется меню — укажите здесь CSS-селектор нужного пункта.
 FILE_MENU_SELECTOR = None
 SEND_BUTTON_SELECTOR = 'div[data-test-tag="compose-submit"]'
+
+IMPLICIT_WAIT = 5
+
+# Крестики всплывающих окон Телемоста: рекламные модалки, подсказки, тосты.
+# Они появляются не всегда, в разное время и перекрывают интерфейс.
+# Если какое-то окно не закрывается, добавьте сюда селектор его крестика (DevTools -> Copy selector);
+# в лог пишется, что именно было закрыто («Закрыто всплывающее окно: ...»).
+POPUP_CLOSE_SELECTORS = [
+    '[aria-label="Закрыть"]',
+    '[aria-label="Close"]',
+    '[title="Закрыть"]',
+    '[data-test-tag*="close" i]',
+    '[data-testid*="close" i]',
+    '[role="dialog"] [class*="close" i]',
+    '[class*="modal" i] [class*="close" i]',
+    '[class*="popup" i] [class*="close" i]',
+    '[class*="popover" i] [class*="close" i]',
+    '[class*="toast" i] [class*="close" i]',
+    '[class*="tooltip" i] [class*="close" i]',
+    '[class*="onboarding" i] [class*="close" i]',
+]
 
 # Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
 message = f"Test message {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
@@ -213,12 +238,91 @@ def start_browser(profile_path, profile_name="Default"):
     options.add_argument(f"--profile-directory={profile_name}")
     options.add_argument("--start-maximized")
     options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_argument("--disable-notifications")       # без запроса разрешения на уведомления
+    options.add_argument("--hide-crash-restore-bubble")   # без окна Chrome «Restore pages?»
 
     return webdriver.Chrome(options=options)
 
 
+def dismiss_popups(driver, rounds=3, settle=1.0):
+    """Закрывает всплывающие окна Телемоста: рекламные модалки, подсказки, тосты.
+
+    Делает несколько проходов: после закрытия одного окна может появиться следующее.
+    Крестики нажимаются через JS, поэтому их не перехватывает другое окно.
+    Возвращает число закрытых окон.
+    """
+    selector = ", ".join(POPUP_CLOSE_SELECTORS)    # один поиск вместо нескольких
+    closed = 0
+
+    # Без этого каждый поиск «ничего не найдено» ждал бы IMPLICIT_WAIT секунд
+    driver.implicitly_wait(0)
+    try:
+        for _ in range(rounds):
+            closed_now = 0
+            for el in driver.find_elements(By.CSS_SELECTOR, selector):
+                try:
+                    if not el.is_displayed():
+                        continue
+                    label = (
+                        el.get_attribute("aria-label")
+                        or el.get_attribute("data-test-tag")
+                        or el.get_attribute("class")
+                    )
+                    driver.execute_script("arguments[0].click();", el)
+                    logging.info("Закрыто всплывающее окно: %s", label)
+                    closed_now += 1
+                except StaleElementReferenceException:
+                    continue    # окно уже исчезло
+
+            if not closed_now:
+                break
+            closed += closed_now
+            time.sleep(settle)
+    finally:
+        driver.implicitly_wait(IMPLICIT_WAIT)
+
+    return closed
+
+
+def close_overlays(driver):
+    """Страховка: Esc закрывает большинство модальных окон, если селектор крестика не подошёл.
+
+    Не вызывайте, пока в поле отправки висит вложение: Esc может его отменить.
+    """
+    try:
+        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        time.sleep(0.5)
+    except Exception:
+        logging.exception("Не удалось закрыть окно клавишей Esc")
+
+
+def focus_input(driver, element):
+    """Ставит фокус в поле ввода; если клик перехвачен окном - закрывает его и фокусирует через JS."""
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        logging.warning("Клик по полю ввода перехвачен, закрываем всплывающие окна и фокусируем через JS")
+        dismiss_popups(driver)
+        driver.execute_script("arguments[0].focus();", element)
+
+
+def safe_click(driver, element):
+    """Клик по найденному элементу; при перехвате закрывает всплывающие окна и кликает через JS."""
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        logging.warning("Клик перехвачен, закрываем всплывающие окна и кликаем через JS")
+        dismiss_popups(driver)
+        driver.execute_script("arguments[0].click();", element)
+
+
 def click_with_retry(driver, locator, attempts=5, timeout=15):
-    """Кликает по элементу; если страница перерисовалась (stale), находит его заново."""
+    """Кликает по элементу.
+
+    Страница перерисовалась (stale): находит элемент заново.
+    Клик перехвачен всплывающим окном: закрывает его и повторяет;
+    на последней попытке кликает через JS в обход перекрывающего элемента.
+    """
     for attempt in range(1, attempts + 1):
         try:
             element = WebDriverWait(driver, timeout).until(
@@ -228,6 +332,18 @@ def click_with_retry(driver, locator, attempts=5, timeout=15):
             return element
         except StaleElementReferenceException:
             logging.warning("Элемент обновился в DOM, попытка %d/%d", attempt, attempts)
+        except ElementClickInterceptedException as e:
+            logging.warning(
+                "Клик перехвачен всплывающим окном, попытка %d/%d: %s",
+                attempt, attempts, str(e).splitlines()[0][:400],
+            )
+            dismiss_popups(driver)
+            if attempt > 1:
+                close_overlays(driver)
+            if attempt == attempts:
+                logging.warning("Кликаем через JS в обход перекрывающего элемента")
+                driver.execute_script("arguments[0].click();", element)
+                return element
 
     raise RuntimeError(f"Не удалось кликнуть по элементу {locator} за {attempts} попыток")
 
@@ -235,7 +351,12 @@ def click_with_retry(driver, locator, attempts=5, timeout=15):
 def open_chat(driver, url=YAMESSENGER_URL):
     logging.info("Открываем %s Web", name_mess)
     driver.get(url)
-    driver.implicitly_wait(5)
+    driver.implicitly_wait(IMPLICIT_WAIT)
+
+    # Ждём список чатов, затем убираем всплывающие окна (реклама, подсказки, тосты)
+    WebDriverWait(driver, 30).until(EC.presence_of_element_located(CHAT_LOCATOR))
+    dismiss_popups(driver, settle=2)
+    close_overlays(driver)     # на загрузке в поле отправки ничего нет, Esc безопасен
 
     click_with_retry(driver, CHAT_LOCATOR)
     logging.info("Чат открыт")
@@ -253,10 +374,12 @@ def message_input(driver, timeout=15):
 
 
 def send_message(driver, text, attempts=5):
+    dismiss_popups(driver)    # окна могли появиться уже после открытия чата
+
     for attempt in range(1, attempts + 1):
         try:
             place = message_input(driver)
-            place.click()
+            focus_input(driver, place)
             place.send_keys(text)
             place.send_keys(Keys.ENTER)
             logging.info("Сообщение отправлено")
@@ -285,6 +408,8 @@ def attach_file(driver, file_path):
     на «Send files», и отправляем путь в него.
     Запасной: синтетическое событие paste с файлом в поле ввода.
     """
+    dismiss_popups(driver)    # подсказка справа внизу может перекрывать кнопки отправки файла
+
     try:
         file_input = capture_file_input(driver)
         file_input.send_keys(os.path.abspath(file_path))
@@ -303,7 +428,7 @@ def attach_file(driver, file_path):
     mime = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 
     place = message_input(driver)
-    place.click()
+    focus_input(driver, place)
     driver.execute_script(
         PASTE_FILE_JS, place, b64, os.path.basename(file_path), mime
     )
@@ -322,12 +447,12 @@ def send_file(driver, file_path):
         if b.is_displayed()
     ]
     if buttons:
-        buttons[-1].click()
+        safe_click(driver, buttons[-1])
         logging.info("Отправка подтверждена кнопкой")
     else:
         logging.info("Кнопка отправки не найдена, жмём Enter")
         place = message_input(driver)
-        place.click()
+        focus_input(driver, place)
         place.send_keys(Keys.ENTER)
 
     logging.info("Файл отправлен: %s", file_path)
@@ -367,8 +492,8 @@ def test_send_file(yamessenger_web):
     file_name = create_test_file(
         folder=FILES_DIR,
         prefix="Web_Yamessenger",
-        extension=".pdf",
-        size_bytes=1 * 160 * 165,
+        extension=".txt",
+        size_bytes=1 * 360 * 465,
     )
     file_path = os.path.join(FILES_DIR, file_name)
 
