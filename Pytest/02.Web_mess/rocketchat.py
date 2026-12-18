@@ -11,7 +11,11 @@ from pathlib import Path
 import pyautogui
 import pytest
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    StaleElementReferenceException,
+)
+from selenium.webdriver import ActionChains
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -50,6 +54,34 @@ FILE_MENU_SELECTOR = None
 # Кнопка отправки: сначала кнопка подтверждения в окне предпросмотра файла,
 # иначе иконка отправки в поле ввода (имя иконки rcx-icon--name-send устойчиво).
 SEND_BUTTON_SELECTOR = ".rcx-modal .rcx-button--primary, .rcx-icon--name-send"
+
+IMPLICIT_WAIT = 5
+
+# Крестики всплывающих окон Rocket.Chat: тосты, баннеры, подсказки, окна входа.
+# Если какое-то окно не закрывается, добавьте сюда селектор его крестика (DevTools -> Copy selector);
+# в лог пишется, что именно было закрыто («Закрыто всплывающее окно: ...»).
+# ВАЖНО: окно предпросмотра файла (.rcx-modal) сюда не входит - в нём находится кнопка отправки файла.
+POPUP_CLOSE_SELECTORS = [
+    '.rcx-toastbar [aria-label="Close"]',
+    '.rcx-toastbar [aria-label="Закрыть"]',
+    '.rcx-banner [aria-label="Close"]',
+    '.rcx-banner [aria-label="Закрыть"]',
+    '.rcx-callout [aria-label="Close"]',
+    '.rcx-tooltip [aria-label="Close"]',
+    '[role="dialog"] [aria-label="Close"]',
+    '[role="dialog"] [aria-label="Закрыть"]',
+    '[class*="popup" i] [class*="close" i]',
+    '[class*="onboarding" i] [class*="close" i]',
+    '[class*="cookie" i] button',
+]
+# Кнопки подтверждения в подсказках и баннерах по тексту
+POPUP_BUTTON_XPATH = (
+    "//div[contains(@class,'rcx-banner') or contains(@class,'cookie') or contains(@class,'popup')]"
+    "//button[normalize-space()='Понятно' or normalize-space()='Got it' "
+    "or normalize-space()='Не сейчас' or normalize-space()='Not now' "
+    "or normalize-space()='Dismiss' or normalize-space()='Accept' "
+    "or normalize-space()='Пропустить' or normalize-space()='Skip']"
+)
 
 # Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
 message = f"Test message {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
@@ -209,12 +241,96 @@ def start_browser(profile_path, profile_name="Default"):
     options.add_argument(f"--profile-directory={profile_name}")
     options.add_argument("--start-maximized")
     options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_argument("--disable-notifications")       # без запроса разрешения на уведомления
+    options.add_argument("--hide-crash-restore-bubble")   # без окна Chrome «Restore pages?»
 
     return webdriver.Chrome(options=options)
 
 
+def dismiss_popups(driver, rounds=3, settle=1.0):
+    """Закрывает всплывающие окна Rocket.Chat: баннеры, тосты, окна входа.
+
+    Делает несколько проходов: после закрытия одного окна может появиться следующее.
+    Нажатия идут через JS, поэтому их не перехватывает другое окно.
+    Возвращает число закрытых окон.
+    """
+    selector = ", ".join(POPUP_CLOSE_SELECTORS)    # один поиск вместо нескольких
+    closed = 0
+
+    # Без этого каждый поиск «ничего не найдено» ждал бы IMPLICIT_WAIT секунд
+    driver.implicitly_wait(0)
+    try:
+        for _ in range(rounds):
+            closed_now = 0
+            candidates = driver.find_elements(By.CSS_SELECTOR, selector)
+            candidates += driver.find_elements(By.XPATH, POPUP_BUTTON_XPATH)
+            for el in candidates:
+                try:
+                    if not el.is_displayed():
+                        continue
+                    label = (
+                        el.get_attribute("aria-label")
+                        or (el.text or "").strip()
+                        or el.get_attribute("class")
+                    )
+                    driver.execute_script("arguments[0].click();", el)
+                    logging.info("Закрыто всплывающее окно: %s", label)
+                    closed_now += 1
+                except StaleElementReferenceException:
+                    continue    # окно уже исчезло
+
+            if not closed_now:
+                break
+            closed += closed_now
+            time.sleep(settle)
+    finally:
+        driver.implicitly_wait(IMPLICIT_WAIT)
+
+    return closed
+
+
+def close_overlays(driver):
+    """Страховка: Esc закрывает большинство модальных окон, если селектор не подошёл.
+
+    Не вызывайте, пока в поле отправки висит вложение: Esc может его отменить.
+    """
+    try:
+        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        time.sleep(0.5)
+    except Exception:
+        logging.exception("Не удалось закрыть окно клавишей Esc")
+
+
+def focus_input(driver, element):
+    """Ставит фокус в поле ввода; если клик перехвачен окном - закрывает его и фокусирует через JS."""
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        logging.warning("Клик по полю ввода перехвачен, закрываем всплывающие окна и фокусируем через JS")
+        dismiss_popups(driver)
+        driver.execute_script("arguments[0].focus();", element)
+
+
+def safe_click(driver, element):
+    """Клик по кнопке отправки; при перехвате кликает через JS.
+
+    Всплывающие окна здесь НЕ закрываем: кнопка может быть в модальном окне
+    предпросмотра файла (.rcx-modal), и его закрытие отменило бы отправку.
+    """
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        logging.warning("Клик перехвачен, кликаем через JS")
+        driver.execute_script("arguments[0].click();", element)
+
+
 def click_with_retry(driver, locator, attempts=5, timeout=15):
-    """Кликает по элементу; если страница перерисовалась (stale), находит его заново."""
+    """Кликает по элементу.
+
+    Страница перерисовалась (stale): находит элемент заново.
+    Клик перехвачен всплывающим окном: закрывает его и повторяет;
+    на последней попытке кликает через JS в обход перекрывающего элемента.
+    """
     for attempt in range(1, attempts + 1):
         try:
             element = WebDriverWait(driver, timeout).until(
@@ -224,6 +340,18 @@ def click_with_retry(driver, locator, attempts=5, timeout=15):
             return element
         except StaleElementReferenceException:
             logging.warning("Элемент обновился в DOM, попытка %d/%d", attempt, attempts)
+        except ElementClickInterceptedException as e:
+            logging.warning(
+                "Клик перехвачен всплывающим окном, попытка %d/%d: %s",
+                attempt, attempts, str(e).splitlines()[0][:400],
+            )
+            dismiss_popups(driver)
+            if attempt > 1:
+                close_overlays(driver)
+            if attempt == attempts:
+                logging.warning("Кликаем через JS в обход перекрывающего элемента")
+                driver.execute_script("arguments[0].click();", element)
+                return element
 
     raise RuntimeError(f"Не удалось кликнуть по элементу {locator} за {attempts} попыток")
 
@@ -231,7 +359,12 @@ def click_with_retry(driver, locator, attempts=5, timeout=15):
 def open_chat(driver, url=ROCKETCHAT_URL):
     logging.info("Открываем %s Web", name_mess)
     driver.get(url)
-    driver.implicitly_wait(5)
+    driver.implicitly_wait(IMPLICIT_WAIT)
+
+    # Ждём список чатов, затем убираем всплывающие окна
+    WebDriverWait(driver, 30).until(EC.presence_of_element_located((By.XPATH, CHAT_XPATH)))
+    dismiss_popups(driver, settle=2)
+    close_overlays(driver)     # на загрузке в поле отправки ничего нет, Esc безопасен
 
     click_with_retry(driver, (By.XPATH, CHAT_XPATH))
     logging.info("Чат открыт")
@@ -249,10 +382,12 @@ def message_input(driver, timeout=15):
 
 
 def send_message(driver, text, attempts=5):
+    dismiss_popups(driver)    # окна могли появиться уже после открытия чата
+
     for attempt in range(1, attempts + 1):
         try:
             place = message_input(driver)
-            place.click()
+            focus_input(driver, place)
             place.send_keys(text)
             place.send_keys(Keys.ENTER)
             logging.info("Сообщение отправлено")
@@ -281,6 +416,8 @@ def attach_file(driver, file_path):
     на «file-upload», и отправляем путь в него.
     Запасной: синтетическое событие paste с файлом в поле ввода.
     """
+    dismiss_popups(driver)    # окна могут перекрывать кнопку вложений
+
     try:
         file_input = capture_file_input(driver)
         file_input.send_keys(os.path.abspath(file_path))
@@ -288,6 +425,7 @@ def attach_file(driver, file_path):
         return
     except Exception:
         logging.exception("Не удалось передать файл через перехваченный input")
+        close_overlays(driver)    # закрываем оставшееся открытым меню (файл ещё не прикреплён)
 
     logging.info(
         "В DOM сейчас input[type=file]: %d шт.",
@@ -299,7 +437,7 @@ def attach_file(driver, file_path):
     mime = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 
     place = message_input(driver)
-    place.click()
+    focus_input(driver, place)
     driver.execute_script(
         PASTE_FILE_JS, place, b64, os.path.basename(file_path), mime
     )
@@ -318,12 +456,12 @@ def send_file(driver, file_path):
         if b.is_displayed()
     ]
     if buttons:
-        buttons[0].click()
+        safe_click(driver, buttons[0])
         logging.info("Отправка подтверждена кнопкой")
     else:
         logging.info("Кнопка отправки не найдена, жмём Enter")
         place = message_input(driver)
-        place.click()
+        focus_input(driver, place)
         place.send_keys(Keys.ENTER)
 
     logging.info("Файл отправлен: %s", file_path)
