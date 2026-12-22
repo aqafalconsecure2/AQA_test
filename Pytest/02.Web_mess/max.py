@@ -34,7 +34,7 @@ DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
-MAX_WEB_URL = "https://web.max.ru/248849708"
+MAX_WEB_URL = "https://web.max.ru/682800473"
 CHAT_NAME = "test aqa"                       # название чата в списке
 name_mess = "Web_max"
 
