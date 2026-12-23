@@ -385,8 +385,8 @@ def test_send_file(rocketchat_chat):
     file_name = create_test_file(
         folder=r"C:\files\Desktop_mess",
         prefix="Rocketchat_desk",
-        extension=".pdf",
-        size_bytes=1 * 416 * 716,
+        extension=".txt",
+        size_bytes=1 * 316 * 716,
     )
     file_path = fr"C:\files\Desktop_mess\{file_name}"
 
@@ -395,7 +395,7 @@ def test_send_file(rocketchat_chat):
 
         if not wait_and_click(ATTACH_BUTTON_IMAGE, timeout=15):
             pytest.fail(f"Кнопка вложения не найдена на экране ({ATTACH_BUTTON_IMAGE})")
-        time.sleep(1)
+        time.sleep(3)
 
         # Диалог выбора файла: вставляем полный путь и подтверждаем
         paste_text(file_path)

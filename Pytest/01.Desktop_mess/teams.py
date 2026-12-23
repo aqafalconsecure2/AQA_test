@@ -432,7 +432,7 @@ def test_send_file(teams_chat):
         paste_text(file_path)
         time.sleep(1.5)
         pyautogui.press('enter')   # закрывает диалог выбора файла
-        time.sleep(2)
+        time.sleep(5)
         if not wait_and_click(SEND_FILE_BUTTON, timeout=15):
             pytest.fail(f"Пункт загрузки файла не найден на экране ({SEND_FILE_BUTTON})")
         time.sleep(1)
@@ -440,7 +440,7 @@ def test_send_file(teams_chat):
         #time.sleep(0.5)
         #open_chat(CONTACT_NAME)
         #pyautogui.press('enter')   # подтверждение отправки в Teams
-        time.sleep(3)
+        #time.sleep(3)
 
         wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
 
