@@ -1,59 +1,92 @@
 import logging
 import os
-import time
-import sys
-import pyautogui
-import traceback
 import random
-
-from pathlib import Path
+import time
+from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
+import pyautogui
+import pytest
 from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.common.keys import Keys
-from webdriver_manager.chrome import ChromeDriverManager
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.webdriver.support.ui import WebDriverWait
 
-
-
-from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import QMimeData, QUrl
-
-from Messages import Messages
 from DatabaseReporter import DatabaseReporter
 from ReportFolder import ReportFolder
 
 
 # ===================== НАСТРОЙКИ =====================
 
-# Переменные БД (через ENV безопаснее)
-DB_HOST = os.getenv("DB_HOST", "10.10.11.111")
+DB_HOST = os.getenv("DB_HOST", "192.168.6.152")
 DB_PORT = os.getenv("DB_PORT", "5432")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASS = os.getenv("DB_PASS", "")
-DB_NAME = os.getenv("DB_NAME", "test0502")
+DB_USER = os.getenv("DB_USER", "test")
+DB_PASS = os.getenv("DB_PASS", "123")
+DB_NAME = os.getenv("DB_NAME", "test_qa")
+
+DB_CHECK_TIMEOUT = 10
+DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
+GMAIL_URL = "https://mail.google.com/mail"
+RECIPIENT = "murat.kozirev@mail.ru"                 # адрес получателя
+name_mess = "Gmail_mail"
 
-#file = "C:\files\Telegramweba.pdf"
-#FILE_TO_SEND2 = r"C:\files\file2.pdf"
-#FILE_TO_SEND3 = r"C:\files\file3.pdf"
-name_mess = 'Gmail_mail'
+# Интерфейс Gmail русский — ищем по тексту и aria-label, а не по хешированным классам.
+COMPOSE_XPATH = "//div[@role='button' and normalize-space()='Написать']"
+RECIPIENT_XPATH = '//input[@aria-label=\'Получатели в поле "Кому"\']'
+SUGGESTIONS_XPATH = "//div[@role='option' and @peoplekit-id]"
+SUBJECT_SELECTOR ='input[name="subjectbox"]'
+BODY_XPATH = "//div[@contenteditable='true' and @aria-label='Текст письма']"
+FILE_INPUT_SELECTOR = 'input[type="file"]'
+ATTACH_BUTTON_XPATH = "//div[@role='button' and starts-with(@aria-label, 'Прикрепить')]"
+SEND_XPATH = "//div[@role='button' and starts-with(@aria-label, 'Отправить')]"
+SENT_TOAST_XPATH = "//*[contains(normalize-space(), 'Письмо отправлено')]"
+
+# Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
+message = f"Test message {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
+
+FILES_DIR = r"C:\files\Mail"
+
+# Скриншоты кладём в workspace Jenkins (если задан), чтобы их можно было заархивировать
+_workspace = os.getenv("WORKSPACE")
+SCREENSHOT_DIR = (
+    os.path.join(_workspace, "reports", "screens")
+    if _workspace
+    else r"C:\Reports\Mail\Gmail\screens"
+)
 
 
 # ===================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====================
-def create_test_file(
-    folder: str,
-    prefix: str = "TestFile",
-    extension: str = ".txt",
-    size_bytes: int = 1024
-):
+
+def save_screenshot(label):
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        path = os.path.join(SCREENSHOT_DIR, f"{label}_{datetime.now():%H%M%S}.png")
+        pyautogui.screenshot(path)
+        logging.info("Скриншот сохранён: %s", path)
+    except Exception:
+        logging.exception("Не удалось сохранить скриншот")
+
+
+@contextmanager
+def screenshot_on_failure(label):
+    """Делает скриншот при любом падении внутри блока (в т.ч. pytest.fail)."""
+    try:
+        yield
+    except BaseException:
+        save_screenshot(label)
+        raise
+
+
+def create_test_file(folder, prefix="TestFile", extension=".txt", size_bytes=1024):
     Path(folder).mkdir(parents=True, exist_ok=True)
 
     filename = (
@@ -63,195 +96,257 @@ def create_test_file(
         f"{extension}"
     )
 
-    file_path = Path(folder) / filename
-
-    with file_path.open("wb") as f:
+    with (Path(folder) / filename).open("wb") as f:
         f.write(os.urandom(size_bytes))
 
     return filename
 
-def open_telegram(profile_path: str, profile_name: str = "Default", url: str = "https://mail.google.com/mail", timeout: int = 15):
-    
+
+def wait_for_db_record(check, what, timeout=DB_CHECK_TIMEOUT, interval=DB_CHECK_INTERVAL):
+    """Повторяет check() до первого True; по таймауту бросает AssertionError."""
+    deadline = time.monotonic() + timeout
+    attempt = 0
+
+    while True:
+        attempt += 1
+
+        if check():
+            logging.info("%s найдено в БД (попытка %d)", what, attempt)
+            return
+
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"{what} не найдено в БД за {timeout} с ({attempt} попыток)"
+            )
+
+        logging.info("%s ещё не в БД, повтор через %d с (попытка %d)", what, interval, attempt)
+        time.sleep(interval)
+
+
+def sql_literal(value) -> str:
+    """Строковый литерал для SQL: fetch_messages принимает только готовый текст запроса."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def check_database(message=None, file_name=None) -> bool:
+    if message is None and file_name is None:
+        raise ValueError("Необходимо передать message или file_name")
+
+    db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
     try:
-        logging.info("Запуск браузера")
-
-        options = Options()
-        options.add_argument(f"user-data-dir={profile_path}")
-        options.add_argument(f"--profile-directory={profile_name}")
-        options.add_argument("--start-maximized")
-        options.add_argument("--disable-blink-features=AutomationControlled")
-
-        driver = webdriver.Chrome(options=options)
-        wait = WebDriverWait(driver, timeout)
-
-        logging.info(f"Открываем {name_mess} Web")
-        driver.get(url)
-
-        driver.implicitly_wait(5)
-
-        logging.info(f"{name_mess} успешно открыт")       
-        
-
-        for attempt in range(5):
-            try:
-                chat = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable((By.XPATH, "//div[@role='button' and normalize-space()='Написать']"))
-                )
-                chat.click()
-                logging.info("Письмо открыто")
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-        else:
-            raise Exception("Не удалось кликнуть по чату")
-        
-
-        for attempt in range(5):
-            try:
-                place = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable((By.XPATH, '//input[@aria-label=\'Получатели в поле "Кому"\']'))
-                )
-                place.click()
-                logging.info("Поле ввода открыто")
-                place.send_keys(f"murat.kozirev@mail.ru")
-                logging.info("Email заполнен")
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-        else:
-            raise Exception("Не удалось отправить сообщение") 
-                       
-
-        for attempt in range(5):
-            try:
-                place = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable((By.XPATH, "//div[@contenteditable='true' and @aria-label='Текст письма']"))
-                )
-                place.click()
-                logging.info("Поле ввода открыто")
-                place.send_keys(f"Test message {name_mess}")
-                logging.info("Сообщение введено")                
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-        else:
-            raise Exception("Не удалось отправить сообщение")
-        
-        for attempt in range(5):
-            try:
-                files1 = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable((By.XPATH, "//div[@class='a1 aaA aMZ']"))
-                )
-                files1.click()
-                logging.info("Скрепка открыта")
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-        else:
-            raise Exception("Не удалось открыть скрепку")        
-
-        time.sleep(1)
-
-        file_name = create_test_file(
-                    folder=r"C:\files\Mail",
-                    prefix="Gmail",
-                    extension=".pdf",
-                    size_bytes= 1 * 640 * 199
-                )
-        time.sleep(4)
-        pyautogui.write(f'C:\\files\\Mail\\{file_name}')
-        time.sleep(1)
-        pyautogui.press('enter')
-        time.sleep(2)        
-        logging.info("Файл загружен")   
-        
-        for attempt in range(5):
-            try:
-                press_file_ = WebDriverWait(driver, 15).until(
-                    EC.element_to_be_clickable((By.XPATH, "//div[@role='button' and starts-with(@aria-label, 'Отправить')]"))
-                )
-                press_file_.click()
-                logging.info("Письмо отправленно")
-                break
-
-            except StaleElementReferenceException:
-                logging.warning(
-                    f"Чат обновился в DOM, попытка {attempt + 1}/5"
-                )
-        else:
-            raise Exception("Не удалось отправить файл")      
-           
-        time.sleep(2)  
-
-        return driver, wait, file_name
-
-    except Exception as e:
-        logging.error(f"Ошибка при запуске {name_mess}")
-        logging.error(traceback.format_exc())
-        raise
-
-def check_database(filename):
-    try:
-        db = DatabaseReporter(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
         db.connect()
 
-        # Проверка сообщений
-        messages = db.fetch_messages(
-            'SELECT web_mail_body FROM web_mails LIMIT 500;'
-        )
+        if message is not None:
+            rows = db.fetch_messages(
+                "SELECT web_mail_body FROM web_mails "
+                f"WHERE web_mail_body LIKE {sql_literal(f'%{message}%')} LIMIT 300;"
+            )
+            # В web_mail_body текст лежит в HTML-обёртке, например:
+            #   <div dir="ltr">Test message Gmail_mail 20261216_162227</div><br/>
+            # поэтому ищем подстроку, а не точное совпадение (message_exists не используем).
+            if not any(message in str(row) for row in rows):
+                logging.info("Письма ещё нет в БД: %s", message)
+                return False
 
-        if db.message_exists(messages, f'Test message {name_mess}'):
-            logging.info('Сообщение найдено в БД')
-        else:
-            logging.warning('Сообщение не найдено в БД')
+        if file_name is not None:
+            rows = db.fetch_messages(
+                "SELECT web_file_fname FROM web_files "
+                f"WHERE web_file_fname = {sql_literal(file_name)} LIMIT 300;"
+            )
+            if not db.message_exists(rows, file_name):
+                logging.info("Файла ещё нет в БД: %s", file_name)
+                return False
 
-        # Проверка файлов
-        files = db.fetch_messages(
-            "SELECT web_file_fname FROM web_files LIMIT 100;"
-        )
-
-        if db.message_exists(files, filename):
-            logging.info('Файл найден в БД')
-        else:
-            logging.warning('Файл не найден в БД')
-
+        return True
+    finally:
         db.close()
 
-    except Exception:
-        logging.exception("Ошибка при работе с БД")
-    
-def main():
-    logging.info("=== Запуск автоматизации ===")
 
+# ---------- работа с браузером ----------
+
+def start_browser(profile_path, profile_name="Default"):
+    logging.info("Запуск браузера")
+
+    options = Options()
+    options.add_argument(f"user-data-dir={profile_path}")
+    options.add_argument(f"--profile-directory={profile_name}")
+    options.add_argument("--start-maximized")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+
+    return webdriver.Chrome(options=options)
+
+
+def click_with_retry(driver, locator, attempts=5, timeout=15):
+    """Кликает по элементу; если страница перерисовалась (stale), находит его заново."""
+    for attempt in range(1, attempts + 1):
+        try:
+            element = WebDriverWait(driver, timeout).until(
+                EC.element_to_be_clickable(locator)
+            )
+            element.click()
+            return element
+        except StaleElementReferenceException:
+            logging.warning("Элемент обновился в DOM, попытка %d/%d", attempt, attempts)
+
+    raise RuntimeError(f"Не удалось кликнуть по элементу {locator} за {attempts} попыток")
+
+
+def type_with_retry(driver, locator, text, attempts=5, timeout=15):
+    """Кликает по полю и вводит текст; при stale находит поле заново."""
+    for attempt in range(1, attempts + 1):
+        try:
+            place = WebDriverWait(driver, timeout).until(
+                EC.element_to_be_clickable(locator)
+            )
+            place.click()
+            place.send_keys(text)
+            return place
+        except StaleElementReferenceException:
+            logging.warning("Поле обновилось в DOM, попытка %d/%d", attempt, attempts)
+
+    raise RuntimeError(f"Не удалось ввести текст в {locator} за {attempts} попыток")
+
+
+def open_mailbox(driver, url=GMAIL_URL):
+    logging.info("Открываем %s Web", name_mess)
+    driver.get(url)
+    driver.implicitly_wait(5)
+
+    WebDriverWait(driver, 30).until(
+        EC.element_to_be_clickable((By.XPATH, COMPOSE_XPATH))
+    )
+    logging.info("Почта открыта")
+
+
+def compose_mail(driver, recipient, subject, text):
+    click_with_retry(driver, (By.XPATH, COMPOSE_XPATH))
+    logging.info("Окно нового письма открыто")
+
+    place = type_with_retry(driver, (By.XPATH, RECIPIENT_XPATH), recipient)
+    # Enter превращает адрес в «чип» и закрывает выпадающую подсказку,
+    # которая иначе перекрывает поле «Тема» (ElementClickIntercepted)
+    place.send_keys(Keys.ENTER)
     try:
-         #0. Логирование
-        report = ReportFolder("C:/Reports/Mail/Gmail")
-        folder_path = report.create_folder()
+        WebDriverWait(driver, 10).until(
+            EC.invisibility_of_element_located((By.XPATH, SUGGESTIONS_XPATH))
+        )
+    except TimeoutException:
+        logging.warning("Подсказки адресов не закрылись, пробуем продолжить")
+    logging.info("Получатель указан")
 
-        driver, wait, file_name = open_telegram(profile_path)
+    # Тема нужна, чтобы Gmail не показывал диалог «Отправить без темы?»
+    type_with_retry(driver, (By.CSS_SELECTOR, SUBJECT_SELECTOR), subject)
+    logging.info("Тема указана")
 
+    type_with_retry(driver, (By.XPATH, BODY_XPATH), text)
+    logging.info("Текст письма введён")
+
+
+def attach_file(driver, file_path):
+    """Прикрепляет файл к письму.
+
+    Основной способ: путь отправляется прямо в скрытый <input type="file"> Gmail.
+    Запасной: клик по скрепке и ввод пути в нативный диалог через pyautogui.
+    """
+    file_path = os.path.abspath(file_path)
+
+    inputs = driver.find_elements(By.CSS_SELECTOR, FILE_INPUT_SELECTOR)
+    if inputs:
+        inputs[-1].send_keys(file_path)
+        logging.info("Файл передан в input[type=file]: %s", file_path)
+        return
+
+    logging.info("input[type=file] не найден, используем скрепку и диалог ОС")
+    click_with_retry(driver, (By.XPATH, ATTACH_BUTTON_XPATH))
+    logging.info("Скрепка открыта")
+
+    time.sleep(4)                       # ждём нативный диалог выбора файла
+    pyautogui.write(file_path)
+    time.sleep(1)
+    pyautogui.press("enter")
+    logging.info("Файл выбран в диалоге: %s", file_path)
+
+
+def send_mail_with_file(driver, file_path):
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
+
+    attach_file(driver, file_path)
+
+    # Ждём, пока вложение появится в письме
+    file_name = os.path.basename(file_path)
+    try:
+        WebDriverWait(driver, 30).until(
+            EC.presence_of_element_located(
+                (By.XPATH, f"//*[contains(normalize-space(), '{file_name}')]")
+            )
+        )
+    except TimeoutException:
+        logging.warning("Вложение не появилось в письме, продолжаем с паузой")
         time.sleep(3)
 
-        #1.
-        check_database(file_name)        
+    click_with_retry(driver, (By.XPATH, SEND_XPATH))
+    logging.info("Письмо отправлено")
 
-    except Exception:
-        logging.exception("Критическая ошибка в процессе выполнения")
+    try:
+        WebDriverWait(driver, 10).until(
+            EC.presence_of_element_located((By.XPATH, SENT_TOAST_XPATH))
+        )
+    except TimeoutException:
+        logging.warning("Уведомление «Письмо отправлено» не найдено")
 
 
+# ===================== FIXTURES =====================
+
+@pytest.fixture(scope="module")
+def gmail_web():
+    """Запускает Chrome с сохранённым профилем и открывает Gmail; закрывает браузер после тестов модуля."""
+    ReportFolder("C:/Reports/Mail/Gmail").create_folder()
+
+    driver = None
+    try:
+        with screenshot_on_failure("gmail_start"):
+            driver = start_browser(profile_path)
+            open_mailbox(driver)
+        yield driver
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                logging.exception("Не удалось корректно закрыть браузер")
+
+
+@pytest.fixture(scope="module")
+def sent_mail(gmail_web):
+    """Отправляет одно письмо с текстом и вложением; возвращает имя файла."""
+    file_name = create_test_file(
+        folder=FILES_DIR,
+        prefix="Gmail",
+        extension=".pdf",
+        size_bytes=1 * 640 * 199,
+    )
+    file_path = os.path.join(FILES_DIR, file_name)
+
+    with screenshot_on_failure("gmail_send"):
+        compose_mail(gmail_web, RECIPIENT, message, message)
+        send_mail_with_file(gmail_web, file_path)
+        time.sleep(3)
+
+    return file_name
+
+
+# ===================== ТЕСТЫ =====================
+
+def test_mail_message_in_db(sent_mail):
+    with screenshot_on_failure("gmail_message"):
+        wait_for_db_record(lambda: check_database(message=message), "письмо")
+
+
+def test_mail_file_in_db(sent_mail):
+    with screenshot_on_failure("gmail_file"):
+        wait_for_db_record(lambda: check_database(file_name=sent_mail), "файл")
 
 
 if __name__ == "__main__":
-    main()
+    pytest.main([__file__, "-v"])
