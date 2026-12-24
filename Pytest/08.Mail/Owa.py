@@ -35,7 +35,7 @@ DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
 OWA_URL = "https://192.168.1.230/owa"
-RECIPIENT = "1234@gmail.com"                        # адрес получателя
+RECIPIENT = "moguchy001@gmail.com"                        # адрес получателя
 SUBJECT = "Тестовое письмо"
 name_mess = "Owa_mail"
 
@@ -172,6 +172,9 @@ def start_browser(profile_path, profile_name="Default"):
     options.add_argument(f"--profile-directory={profile_name}")
     options.add_argument("--start-maximized")
     options.add_argument("--disable-blink-features=AutomationControlled")
+    # OWA на 192.168.1.230 использует самоподписанный сертификат: без этого Chrome
+    # останавливается на странице «Подключение не защищено», и скрипт не видит интерфейс
+    options.accept_insecure_certs = True
 
     return webdriver.Chrome(options=options)
 
@@ -283,10 +286,11 @@ def attach_file(driver, file_path):
     click_with_retry(driver, (By.XPATH, ATTACH_ITEM_XPATH))
     logging.info("Диалог выбора файла открыт")
 
-    time.sleep(2)                       # ждём нативный диалог выбора файла
+    time.sleep(1)                       # ждём нативный диалог выбора файла
     pyautogui.write(file_path)
     time.sleep(1)
     pyautogui.press("enter")
+    time.sleep(3)
     logging.info("Файл выбран в диалоге: %s", file_path)
 
 
@@ -295,7 +299,6 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-    time.sleep(2)
 
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)

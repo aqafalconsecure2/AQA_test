@@ -34,7 +34,7 @@ DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
 RAMBLER_URL = "https://mail.rambler.ru/"
-RECIPIENT = "123@mail.ru"                           # адрес получателя
+RECIPIENT = "moguchy001@gmail.com"                           # адрес получателя
 name_mess = "Rambler_mail"
 
 COMPOSE_XPATH = "//button[@data-testid='root.header.compose']"
@@ -283,7 +283,7 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-    time.sleep(2)
+    time.sleep(3)
 
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)
