@@ -1,3 +1,4 @@
+import getpass
 import logging
 import os
 import random
@@ -34,7 +35,7 @@ DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
 RAMBLER_URL = "https://mail.rambler.ru/"
-RECIPIENT = "moguchy001@gmail.com"                           # адрес получателя
+RECIPIENT = "123@mail.ru"                           # адрес получателя
 name_mess = "Rambler_mail"
 
 COMPOSE_XPATH = "//button[@data-testid='root.header.compose']"
@@ -241,6 +242,34 @@ def type_with_retry(driver, locator, text, attempts=5, timeout=15, visible=True)
     raise RuntimeError(f"Не удалось ввести текст в {locator} за {attempts} попыток")
 
 
+def log_environment(driver):
+    """Диагностика: чем запуск из Jenkins отличается от ручного (пользователь, время, куки профиля)."""
+    try:
+        logging.error("Пользователь Windows: %s | время на ВМ: %s",
+                      getpass.getuser(), datetime.now().isoformat(timespec="seconds"))
+        logging.error("Размер окна: %s", driver.get_window_size())
+
+        for rel in ("Default/Network/Cookies", "Default/Cookies"):
+            cookie_db = Path(profile_path) / rel
+            if cookie_db.exists():
+                logging.error("Файл кук %s: изменён %s, размер %d Б", cookie_db,
+                              datetime.fromtimestamp(cookie_db.stat().st_mtime).isoformat(timespec="seconds"),
+                              cookie_db.stat().st_size)
+                break
+        else:
+            logging.error("Файл кук в профиле %s не найден", profile_path)
+
+        cookies = driver.get_cookies()
+        def _expiry(c):
+            ts = c.get("expiry")
+            return datetime.fromtimestamp(ts).isoformat(timespec="minutes") if ts else "session"
+
+        details = sorted(f"{c.get('domain')}:{c.get('name')} (до {_expiry(c)})" for c in cookies)
+        logging.error("Кук у текущей страницы: %d | %s", len(cookies), details)
+    except Exception:
+        logging.exception("Не удалось собрать диагностику окружения")
+
+
 def open_mailbox(driver, url=RAMBLER_URL):
     logging.info("Открываем %s Web", name_mess)
     driver.get(url)
@@ -253,6 +282,7 @@ def open_mailbox(driver, url=RAMBLER_URL):
         driver.switch_to.default_content()
         logging.error("Кнопка «Написать письмо» не найдена. URL: %s | title: %s",
                       driver.current_url, driver.title)
+        log_environment(driver)
         raise
     logging.info("Почта открыта")
 
@@ -283,7 +313,6 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-    time.sleep(3)
 
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)
@@ -331,7 +360,7 @@ def sent_mail(rambler_web):
         folder=FILES_DIR,
         prefix="Rambler",
         extension=".pdf",
-        size_bytes=1 * 640 * 399,
+        size_bytes=1 * 640 * 199,
     )
     file_path = os.path.join(FILES_DIR, file_name)
 
