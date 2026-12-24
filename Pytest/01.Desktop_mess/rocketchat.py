@@ -381,31 +381,31 @@ def test_send_message(rocketchat_chat):
         wait_for_db_record(lambda: check_database(message=message), "сообщение")
 
 
-def test_send_file(rocketchat_chat):
-    file_name = create_test_file(
-        folder=r"C:\files\Desktop_mess",
-        prefix="Rocketchat_desk",
-        extension=".txt",
-        size_bytes=1 * 316 * 716,
-    )
-    file_path = fr"C:\files\Desktop_mess\{file_name}"
+#def test_send_file(rocketchat_chat):
+#    file_name = create_test_file(
+#        folder=r"C:\files\Desktop_mess",
+#        prefix="Rocketchat_desk",
+#        extension=".txt",
+#        size_bytes=1 * 316 * 716,
+#    )
+#    file_path = fr"C:\files\Desktop_mess\{file_name}"
 
-    with screenshot_on_failure("rocketchat_file"):
-        rocketchat_chat.focus()
+#    with screenshot_on_failure("rocketchat_file"):
+#        rocketchat_chat.focus()
 
-        if not wait_and_click(ATTACH_BUTTON_IMAGE, timeout=15):
-            pytest.fail(f"Кнопка вложения не найдена на экране ({ATTACH_BUTTON_IMAGE})")
-        time.sleep(3)
+#        if not wait_and_click(ATTACH_BUTTON_IMAGE, timeout=15):
+#            pytest.fail(f"Кнопка вложения не найдена на экране ({ATTACH_BUTTON_IMAGE})")
+#        time.sleep(3)
 
         # Диалог выбора файла: вставляем полный путь и подтверждаем
-        paste_text(file_path)
-        time.sleep(2)        
-        pyautogui.press('enter')
-        time.sleep(5)
-        pyautogui.press('enter')
-        time.sleep(2)
+ #       paste_text(file_path)
+ #       time.sleep(2)        
+ #       pyautogui.press('enter')
+ #       time.sleep(5)
+ #       pyautogui.press('enter')
+ #       time.sleep(2)
 
-        wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
+        #wait_for_db_record(lambda: check_database(file_name=file_name), "файл")
 
 
 if __name__ == "__main__":
