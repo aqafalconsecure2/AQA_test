@@ -39,6 +39,14 @@ RECIPIENT = "moguchy001@gmail.com"                        # адрес полу�
 SUBJECT = "Тестовое письмо"
 name_mess = "Owa_mail"
 
+# Учётные данные OWA: впишите свой пароль вместо заглушки
+OWA_USER = r"pg\n.korolko"
+OWA_PASSWORD = "30524184Cc0bd269f28"
+
+LOGIN_USER_LOCATOR = (By.ID, "username")
+LOGIN_PASSWORD_LOCATOR = (By.ID, "password")
+LOGIN_BUTTON_LOCATOR = (By.CSS_SELECTOR, "span.signinTxt")
+
 COMPOSE_XPATH = "//span[normalize-space()='Создать сообщение']"
 RECIPIENT_XPATH = (
     "//input[@role='combobox' and "
@@ -248,12 +256,46 @@ def type_with_retry(driver, locator, text, attempts=5, timeout=15):
     raise RuntimeError(f"Не удалось ввести текст в {locator} за {attempts} попыток")
 
 
+def is_login_page(driver):
+    driver.switch_to.default_content()
+    return any(el.is_displayed() for el in driver.find_elements(*LOGIN_USER_LOCATOR))
+
+
+def login(driver):
+    if not OWA_PASSWORD or OWA_PASSWORD == "ВАШ_ПАРОЛЬ":
+        raise RuntimeError("Открылась страница входа, но пароль в OWA_PASSWORD не вписан")
+
+    logging.info("Выполняем вход под %s", OWA_USER)
+    user_field = wait_clickable(driver, LOGIN_USER_LOCATOR)
+    user_field.clear()
+    user_field.send_keys(OWA_USER)
+
+    password_field = wait_clickable(driver, LOGIN_PASSWORD_LOCATOR)
+    password_field.clear()
+    password_field.send_keys(OWA_PASSWORD)
+
+    click_with_retry(driver, LOGIN_BUTTON_LOCATOR)
+
+    # Форма входа должна исчезнуть, иначе пароль не принят
+    try:
+        WebDriverWait(driver, 30).until_not(is_login_page)
+    except TimeoutException:
+        raise RuntimeError("Вход не выполнен: проверьте логин и пароль") from None
+    logging.info("Вход выполнен")
+
+
 def open_mailbox(driver, url=OWA_URL):
     logging.info("Открываем %s Web", name_mess)
     driver.get(url)
-    driver.implicitly_wait(5)
 
     try:
+        # Ждём одно из двух: форму входа или уже открытый ящик
+        WebDriverWait(driver, 30).until(
+            lambda d: is_login_page(d) or d.find_elements(By.XPATH, COMPOSE_XPATH)
+        )
+        if is_login_page(driver):
+            login(driver)
+        driver.implicitly_wait(5)
         wait_clickable(driver, (By.XPATH, COMPOSE_XPATH), timeout=30)
     except TimeoutException:
         # Диагностика: страница входа, предупреждение о сертификате и т.п.
@@ -290,7 +332,7 @@ def attach_file(driver, file_path):
     pyautogui.write(file_path)
     time.sleep(1)
     pyautogui.press("enter")
-    time.sleep(3)
+    #time.sleep(1)
     logging.info("Файл выбран в диалоге: %s", file_path)
 
 
@@ -299,7 +341,7 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-
+    time.sleep(3)
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)
     try:

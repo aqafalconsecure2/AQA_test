@@ -10,6 +10,7 @@ import pyautogui
 import pytest
 from selenium import webdriver
 from selenium.common.exceptions import (
+    ElementClickInterceptedException,
     StaleElementReferenceException,
     TimeoutException,
 )
@@ -232,7 +233,13 @@ def type_with_retry(driver, locator, text, attempts=5, timeout=15, visible=True)
     for attempt in range(1, attempts + 1):
         try:
             place = wait_clickable(driver, locator, timeout, visible=visible)
-            place.click()
+            try:
+                place.click()
+            except ElementClickInterceptedException:
+                # Поле перекрыто всплывающим списком (например, подсказкой контактов):
+                # ставим фокус напрямую, список при этом обычно закрывается
+                logging.warning("Поле %s перекрыто, ставим фокус через JavaScript", locator)
+                driver.execute_script("arguments[0].focus();", place)
             place.send_keys(text)
             return place
         except StaleElementReferenceException:
@@ -285,7 +292,7 @@ def attach_file(driver, file_path):
     click_with_retry(driver, (By.XPATH, ATTACH_BUTTON_XPATH))
     logging.info("Скрепка открыта")
 
-    time.sleep(4)                       # ждём нативный диалог выбора файла
+    time.sleep(2)                       # ждём нативный диалог выбора файла
     pyautogui.write(file_path)
     time.sleep(1)
     pyautogui.press("enter")
@@ -297,6 +304,7 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
+    time.sleep(3)
 
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)

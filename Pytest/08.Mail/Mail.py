@@ -305,7 +305,7 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-
+    time.sleep(3)
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)
     try:
@@ -318,8 +318,7 @@ def send_mail_with_file(driver, file_path):
         logging.warning("Вложение не появилось в письме, продолжаем с паузой")
         time.sleep(3)
 
-    click_with_retry(driver, (By.XPATH, SEND_XPATH))
-    logging.info("Письмо отправлено")
+    send_and_confirm(driver)
 
     try:
         WebDriverWait(driver, 10).until(
@@ -327,6 +326,46 @@ def send_mail_with_file(driver, file_path):
         )
     except TimeoutException:
         logging.warning("Уведомление «Письмо отправлено» не найдено")
+
+
+def compose_window_open(driver):
+    """True, пока на странице видна кнопка «Отправить» (то есть окно письма не закрылось)."""
+    driver.switch_to.default_content()
+    for el in driver.find_elements(By.XPATH, SEND_XPATH):
+        try:
+            if el.is_displayed():
+                return True
+        except StaleElementReferenceException:
+            continue
+    return False
+
+
+def send_and_confirm(driver, timeout=60):
+    """Нажимает «Отправить» и убеждается, что письмо ушло (окно письма закрылось).
+
+    Пока вложение догружается, Mail.ru игнорирует клик, и окно остаётся открытым,
+    поэтому клик повторяем до таймаута.
+    """
+    deadline = time.monotonic() + timeout
+    attempt = 0
+
+    while True:
+        attempt += 1
+        click_with_retry(driver, (By.XPATH, SEND_XPATH), timeout=10)
+        logging.info("Нажата «Отправить» (попытка %d)", attempt)
+
+        try:
+            WebDriverWait(driver, 5).until(lambda d: not compose_window_open(d))
+            logging.info("Окно письма закрылось, письмо отправлено")
+            return
+        except TimeoutException:
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"Письмо не отправлено: окно письма не закрылось за {timeout} с "
+                    "(возможно, вложение не догрузилось)"
+                )
+            logging.info("Окно письма ещё открыто (вложение догружается?), повторяем")
+            time.sleep(2)
 
 
 # ===================== FIXTURES =====================

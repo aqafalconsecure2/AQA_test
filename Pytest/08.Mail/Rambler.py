@@ -16,6 +16,7 @@ from selenium.common.exceptions import (
 )
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
 from DatabaseReporter import DatabaseReporter
@@ -35,8 +36,17 @@ DB_CHECK_INTERVAL = 2
 
 profile_path = r"C:\ChromeSeleniumProfile"
 RAMBLER_URL = "https://mail.rambler.ru/"
-RECIPIENT = "123@mail.ru"                           # адрес получателя
+RECIPIENT = "khiroo.onoda@yandex.by"                           # адрес получателя
 name_mess = "Rambler_mail"
+
+# Учётные данные Rambler: впишите свои вместо заглушек
+RAMBLER_USER = "44test01@rambler.ru"
+RAMBLER_PASSWORD = "23072307m"
+
+PASSWORD_ENTRY_XPATH = "//span[normalize-space()='Вход с почтой и паролем']"
+LOGIN_XPATH = "//input[@type='text' and @placeholder='Почта']"
+PASSWORD_XPATH = "//input[@type='password' and @placeholder='Пароль']"
+SIGN_IN_XPATH = "//span[normalize-space()='Войти']"
 
 COMPOSE_XPATH = "//button[@data-testid='root.header.compose']"
 RECIPIENT_XPATH = "//input[@data-testid='root.compose.fields.to.input']"
@@ -270,13 +280,39 @@ def log_environment(driver):
         logging.exception("Не удалось собрать диагностику окружения")
 
 
+def login(driver):
+    """Заполняет форму входа Rambler (она может быть во вложенном iframe)."""
+    if "ВАШ_" in RAMBLER_USER or "ВАШ_" in RAMBLER_PASSWORD:
+        raise RuntimeError("Открылась форма входа: впишите RAMBLER_USER и RAMBLER_PASSWORD")
+
+    for xpath, value in ((LOGIN_XPATH, RAMBLER_USER), (PASSWORD_XPATH, RAMBLER_PASSWORD)):
+        field = wait_clickable(driver, (By.XPATH, xpath))
+        field.click()
+        field.send_keys(Keys.CONTROL, "a")   # заменяем то, что подставил браузер
+        field.send_keys(value)
+
+    click_with_retry(driver, (By.XPATH, SIGN_IN_XPATH))
+    logging.info("Данные для входа отправлены")
+
+
 def open_mailbox(driver, url=RAMBLER_URL):
     logging.info("Открываем %s Web", name_mess)
     driver.get(url)
-    driver.implicitly_wait(5)
 
     try:
-        wait_clickable(driver, (By.XPATH, COMPOSE_XPATH), timeout=30)
+        # Ждём одно из трёх: открытый ящик, кнопку входа по паролю или саму форму
+        start_xpath = " | ".join((COMPOSE_XPATH, PASSWORD_ENTRY_XPATH, LOGIN_XPATH))
+        element = wait_clickable(driver, (By.XPATH, start_xpath), timeout=30)
+
+        if element.tag_name == "span":       # «Вход с почтой и паролем»
+            click_with_retry(driver, (By.XPATH, PASSWORD_ENTRY_XPATH))
+            login(driver)
+        elif element.tag_name == "input":    # форма открыта сразу
+            login(driver)
+
+        # 120 с, чтобы при капче или коде подтверждения успеть пройти их вручную
+        wait_clickable(driver, (By.XPATH, COMPOSE_XPATH), timeout=120)
+        driver.implicitly_wait(5)
     except TimeoutException:
         # Диагностика: страница входа, капча, всплывающее окно и т.п.
         driver.switch_to.default_content()
@@ -305,6 +341,7 @@ def attach_file(driver, file_path):
 
     file_input = wait_clickable(driver, (By.XPATH, FILE_INPUT_XPATH), visible=False)
     file_input.send_keys(file_path)
+    #time.sleep(5)
     logging.info("Файл передан в input[type=file]: %s", file_path)
 
 
@@ -313,7 +350,7 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-
+    time.sleep(4)
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)
     try:

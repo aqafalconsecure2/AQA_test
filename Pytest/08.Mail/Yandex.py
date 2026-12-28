@@ -288,7 +288,7 @@ def send_mail_with_file(driver, file_path):
         raise FileNotFoundError(f"Файл для отправки не найден: {file_path}")
 
     attach_file(driver, file_path)
-
+    time.sleep(3)
     # Ждём, пока вложение появится в письме
     file_name = os.path.basename(file_path)
     try:
