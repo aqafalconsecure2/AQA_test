@@ -33,7 +33,7 @@ DB_NAME = os.getenv("DB_NAME", "test_qa")
 DB_CHECK_TIMEOUT = 10
 DB_CHECK_INTERVAL = 2
 
-url = 'https://telegram.org/dl/desktop/win'
+url = 'https://telegram.org/dl/desktop/win64'
 TELEGRAM_INSTALLER_PATH = r"C:\Telegram.exe"
 TELEGRAM_EXE_PATH = r'C:\Users\user01\AppData\Roaming\Telegram Desktop\Telegram.exe'
 TELEGRAM_VERSION_FILE = r'C:\telegram_version.txt'
