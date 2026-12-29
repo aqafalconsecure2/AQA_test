@@ -278,7 +278,10 @@ def login(driver):
 
     # Форма входа должна исчезнуть, иначе пароль не принят
     try:
-        WebDriverWait(driver, 30).until_not(is_login_page)
+        # stale во время перерисовки страницы не ошибка: проверяем ещё раз
+        WebDriverWait(driver, 30, ignored_exceptions=[StaleElementReferenceException]).until(
+            lambda d: not is_login_page(d)
+        )
     except TimeoutException:
         raise RuntimeError("Вход не выполнен: проверьте логин и пароль") from None
     logging.info("Вход выполнен")
@@ -290,13 +293,15 @@ def open_mailbox(driver, url=OWA_URL):
 
     try:
         # Ждём одно из двух: форму входа или уже открытый ящик
-        WebDriverWait(driver, 30).until(
-            lambda d: is_login_page(d) or d.find_elements(By.XPATH, COMPOSE_XPATH)
+        state = WebDriverWait(driver, 30, ignored_exceptions=[StaleElementReferenceException]).until(
+            lambda d: "login" if is_login_page(d)
+            else ("mail" if d.find_elements(By.XPATH, COMPOSE_XPATH) else False)
         )
-        if is_login_page(driver):
+        if state == "login":
             login(driver)
         driver.implicitly_wait(5)
-        wait_clickable(driver, (By.XPATH, COMPOSE_XPATH), timeout=30)
+        # «Открытие почтового ящика...» после входа может длиться долго
+        wait_clickable(driver, (By.XPATH, COMPOSE_XPATH), timeout=90)
     except TimeoutException:
         # Диагностика: страница входа, предупреждение о сертификате и т.п.
         driver.switch_to.default_content()
