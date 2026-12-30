@@ -3,6 +3,7 @@ import logging
 import mimetypes
 import os
 import random
+import subprocess
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -11,7 +12,10 @@ from pathlib import Path
 import pyautogui
 import pytest
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    SessionNotCreatedException,
+    StaleElementReferenceException,
+)
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -202,16 +206,51 @@ def check_database(message=None, file_name=None) -> bool:
 
 # ---------- работа с браузером ----------
 
-def start_browser(profile_path, profile_name="Default"):
-    logging.info("Запуск браузера")
+def kill_stale_chrome(profile_dir):
+    """Завершает «зависшие» Chrome, которые держат наш профиль.
 
+    Если с профилем уже работает другой chrome.exe, новый запуск передаётся ему и сразу
+    завершается, а Selenium падает с «DevToolsActivePort file doesn't exist».
+    Профиль тестовый, поэтому его процессы можно закрывать без сожаления.
+    """
+    if os.name != "nt":
+        return
+
+    marker = os.path.basename(profile_dir.rstrip("\\/"))
+    command = (
+        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+        "Where-Object { $_.CommandLine -like '*" + marker + "*' } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", command],
+                       capture_output=True, timeout=30)
+    except Exception:
+        logging.exception("Не удалось закрыть старые процессы Chrome")
+    time.sleep(2)
+
+
+def _chrome_options(profile_path, profile_name):
     options = Options()
     options.add_argument(f"user-data-dir={profile_path}")
     options.add_argument(f"--profile-directory={profile_name}")
     options.add_argument("--start-maximized")
     options.add_argument("--disable-blink-features=AutomationControlled")
+    return options
 
-    return webdriver.Chrome(options=options)
+
+def start_browser(profile_path, profile_name="Default"):
+    logging.info("Запуск браузера")
+    kill_stale_chrome(profile_path)
+
+    try:
+        return webdriver.Chrome(options=_chrome_options(profile_path, profile_name))
+    except SessionNotCreatedException:
+        # Chrome не поднялся (занятый профиль, «Restore pages?» и т.п.): чистим и пробуем ещё раз
+        logging.warning("Chrome не запустился (DevToolsActivePort), закрываем старые процессы и повторяем")
+        kill_stale_chrome(profile_path)
+        time.sleep(3)
+        return webdriver.Chrome(options=_chrome_options(profile_path, profile_name))
 
 
 def click_with_retry(driver, locator, attempts=5, timeout=15):
