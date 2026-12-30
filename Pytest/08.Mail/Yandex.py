@@ -10,10 +10,12 @@ import pyautogui
 import pytest
 from selenium import webdriver
 from selenium.common.exceptions import (
+    ElementClickInterceptedException,
     StaleElementReferenceException,
     TimeoutException,
 )
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -48,6 +50,8 @@ FILE_INPUT_XPATH = (
     "contains(concat(' ', normalize-space(@class), ' '), ' qa-Compose-FileInput2 ')]"
 )
 SEND_XPATH = "//button[@type='button' and .//span[normalize-space()='Отправить']]"
+# Кнопка закрытия рекламных всплывашек (если у крестика другой aria-label — поправьте по HTML)
+POPUP_CLOSE_XPATH = "//button[@aria-label='Закрыть' or @title='Закрыть']"
 
 # Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
 message = f"Test message {name_mess} {datetime.now():%Y%m%d_%H%M%S}"
@@ -218,13 +222,49 @@ def wait_clickable(driver, locator, timeout=15, visible=True):
     return WebDriverWait(driver, timeout).until(_find)
 
 
+def dismiss_popups(driver):
+    """Закрывает рекламные всплывашки Яндекса: сначала Esc, затем кнопка «Закрыть», если она видна."""
+    try:
+        driver.switch_to.default_content()
+        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        time.sleep(1)
+
+        for el in driver.find_elements(By.XPATH, POPUP_CLOSE_XPATH):
+            try:
+                if el.is_displayed():
+                    el.click()
+                    logging.info("Всплывающее окно закрыто кнопкой «Закрыть»")
+                    time.sleep(1)
+            except Exception:
+                continue
+    except Exception:
+        logging.exception("Не удалось закрыть всплывающее окно")
+
+
+def safe_click(driver, element, locator, timeout=15):
+    """Клик с защитой от всплывашек: закрыть окно и повторить, а в крайнем случае кликнуть через JS."""
+    try:
+        element.click()
+        return element
+    except ElementClickInterceptedException:
+        logging.warning("Клик перехвачен всплывающим окном, закрываем его и повторяем")
+
+    dismiss_popups(driver)
+    element = wait_clickable(driver, locator, timeout)
+    try:
+        element.click()
+    except ElementClickInterceptedException:
+        logging.warning("Всплывающее окно не закрылось, кликаем через JS в обход перекрытия")
+        driver.execute_script("arguments[0].click();", element)
+    return element
+
+
 def click_with_retry(driver, locator, attempts=5, timeout=15):
     """Кликает по элементу; если страница перерисовалась (stale), находит его заново."""
     for attempt in range(1, attempts + 1):
         try:
             element = wait_clickable(driver, locator, timeout)
-            element.click()
-            return element
+            return safe_click(driver, element, locator, timeout)
         except StaleElementReferenceException:
             logging.warning("Элемент обновился в DOM, попытка %d/%d", attempt, attempts)
 
@@ -236,7 +276,7 @@ def type_with_retry(driver, locator, text, attempts=5, timeout=15, visible=True)
     for attempt in range(1, attempts + 1):
         try:
             place = wait_clickable(driver, locator, timeout, visible=visible)
-            place.click()
+            place = safe_click(driver, place, locator, timeout)
             place.send_keys(text)
             return place
         except StaleElementReferenceException:
@@ -258,6 +298,7 @@ def open_mailbox(driver, url=YANDEX_URL):
         logging.error("Кнопка «Написать» не найдена. URL: %s | title: %s",
                       driver.current_url, driver.title)
         raise
+    dismiss_popups(driver)
     logging.info("Почта открыта")
 
 

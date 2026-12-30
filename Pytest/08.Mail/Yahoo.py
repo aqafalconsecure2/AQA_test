@@ -44,6 +44,8 @@ RECIPIENT_XPATH = "//input[@id='message-to-field']"
 SUBJECT_XPATH = "//input[@id='compose-subject-input']"
 BODY_XPATH = "//div[@data-test-id='rte']"
 ATTACH_BUTTON_XPATH = "//button[@aria-label='Прикрепить файлы']"   # открывает диалог выбора файла ОС
+# Заголовки нативного окна выбора файла (английская и русская Windows)
+FILE_DIALOG_TITLES = ("Open", "Открыть", "Открытие")
 SEND_XPATH = "//button[@data-test-id='compose-send-button']"
 
 # Уникальный текст на каждый прогон, чтобы не найти в БД запись от прошлого запуска
@@ -285,6 +287,30 @@ def compose_mail(driver, recipient, subject, text):
     logging.info("Текст письма введён")
 
 
+def wait_file_dialog(timeout=15):
+    """Ждёт появления нативного окна выбора файла и делает его активным.
+
+    Печатать путь, пока диалог не открылся, нельзя: часть символов уйдёт в браузер.
+    Возвращает True, если окно найдено; иначе False (тогда вызывающий ждёт по таймеру).
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            for window in pyautogui.getWindowsWithTitle(""):
+                if window.title.strip() in FILE_DIALOG_TITLES:
+                    try:
+                        window.activate()
+                    except Exception:
+                        pass            # окно и так на переднем плане
+                    time.sleep(1)       # даём диалогу прорисовать поле «Имя файла»
+                    return True
+        except Exception:
+            logging.warning("Не удалось получить список окон, ждём по таймеру")
+            return False
+        time.sleep(0.5)
+    return False
+
+
 def attach_file(driver, file_path):
     """Прикрепляет файл: клик по скрепке и ввод пути в нативный диалог ОС через pyautogui."""
     file_path = os.path.abspath(file_path)
@@ -292,8 +318,14 @@ def attach_file(driver, file_path):
     click_with_retry(driver, (By.XPATH, ATTACH_BUTTON_XPATH))
     logging.info("Скрепка открыта")
 
-    time.sleep(2)                       # ждём нативный диалог выбора файла
-    pyautogui.write(file_path)
+    if wait_file_dialog():
+        logging.info("Диалог выбора файла открыт")
+    else:
+        logging.warning("Диалог выбора файла не найден по заголовку, ждём 5 с")
+        time.sleep(5)
+
+    # interval: у поля «Имя файла» есть автодополнение, при мгновенном наборе оно «съедает» символы
+    pyautogui.write(file_path, interval=0.03)
     time.sleep(1)
     pyautogui.press("enter")
     logging.info("Файл выбран в диалоге: %s", file_path)
